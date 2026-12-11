@@ -244,9 +244,12 @@ flowchart LR
         direction TB
         A["services.gate"] --> B["Nix validation"]
         B --> C["Typed site tables"]
-        C --> D["Route compiler"]
-        C --> E["Pingora proxy"]
-        D -->|"one DFA per host"| E
+        C -->|"routes"| D["Route compiler builds a DFA"]
+        D --> N["Native Rust branches"]
+        D -->|"tablePrefixes"| T["Transition table"]
+        C --> P["Cargo build with Pingora"]
+        N --> P
+        T --> P
     end
     subgraph run ["NixOS generation"]
         direction BT
@@ -258,10 +261,12 @@ flowchart LR
 - **Nix evaluation** merges declarations from every module, resolves references
   to upstreams, policies and certificates, and rejects invalid values.
 - **The route compiler** turns each host's locations, patterns and exclusions
-  into one deterministic automaton. It checks the result against the original
-  rules and fails the build, with a message naming the fix, if a host cannot
-  compile. Large hosts can move subtrees into a lookup table with
-  `routing.tablePrefixes`.
+  into a deterministic automaton and checks it against the original rules. It
+  emits the automaton as native Rust branches, or as a transition table for the
+  subtrees listed in `routing.tablePrefixes`. A host that cannot compile fails
+  the build with a message naming the fix.
+- **Cargo** compiles the site tables and the selectors together with Pingora
+  into one `gate` binary.
 - **At runtime** workers share the compiled tables. Certificates, secrets and
   OIDC sessions stay outside the binary, in their usual NixOS locations.
 
