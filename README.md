@@ -184,6 +184,67 @@ See the [module options](nix/module.nix), [operations guide](docs/operations.md)
 callbacks, forward authentication, routing rules, certificate rotation and VM
 checks.
 
+## Special listeners
+
+### Tailscale
+
+Suppose the dashboard above should stay public, but its companion metrics
+service should be reachable only over Tailscale. Both can use port 443.
+Gate binds each listener to its own network interface, so each has its own
+set of virtual hosts.
+
+Join the machine to your tailnet and [enable HTTPS certificates](https://tailscale.com/kb/1153/enabling-https).
+Add this module alongside `proxy.nix`. Replace `enp3s0` with your public
+interface and `web.example-tailnet.ts.net` with the machine's full MagicDNS
+name. The metrics service in this example listens on `127.0.0.1:9090`.
+
+```nix
+{ ... }:
+{
+  services.tailscale.enable = true;
+
+  services.gate = {
+    listeners.https.interfaces = [ "enp3s0" ];
+
+    listeners.tailnet = {
+      transport = "tailscale";
+      port = 443;
+      protocol = "https";
+      http3 = true;
+      openFirewall = true;
+    };
+
+    upstreams.metrics.endpoints = [
+      { address = "127.0.0.1"; port = 9090; }
+    ];
+
+    virtualHosts."web.example-tailnet.ts.net" = {
+      publicOrigin = "https://web.example-tailnet.ts.net";
+      listeners = [ "tailnet" ];
+      tls.tailscale = true;
+      access = "public";
+      locations."/".proxyTo = "metrics";
+    };
+  };
+}
+```
+
+`transport = "tailscale"` binds TCP and, with HTTP/3, UDP to
+`services.tailscale.interfaceName` (normally `tailscale0`). Gate waits for
+the interface and reopens the sockets if Tailscale recreates it. Other sites
+keep running. This requires Tailscale's kernel networking mode.
+The optional `openFirewall` setting defaults to `false`. Here it opens
+port 443 on the Tailscale interface for TCP and UDP.
+
+`tls.tailscale = true` asks the local Tailscale daemon for a certificate.
+You can also use your own certificate on a Tailscale listener. The certificate
+alone says nothing about which networks can reach the site.
+
+With `access = "public"`, Gate accepts anonymous requests on this listener.
+Use tailnet grants to choose which peers may connect, or add a Gate access
+policy for user sign-in. Processes on the host may also reach its own
+Tailscale address.
+
 ## License
 
 Gate is licensed under the [GNU General Public License, version 3 only](LICENSE)

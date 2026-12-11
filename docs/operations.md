@@ -33,6 +33,29 @@ the application. A redirect can use a fixed HTTP(S) origin followed by
 `{path}`, which already includes the leading slash. Placeholders and regex
 captures apply only to the path. An invalid expanded path returns HTTP 400.
 
+## Tailscale listeners and certificates
+
+The [Tailscale example](../README.md#tailscale) shares one port across
+two interfaces. Leave `addresses` and `interfaces` unset on the Tailscale
+listener. An ordinary listener with overlapping addresses on that port
+must declare its own disjoint `interfaces`. With `openFirewall = true`, Gate
+opens TCP and optional HTTP/3 UDP only on the selected interfaces. Check
+any separate firewall rules you already have for those ports.
+
+Use `gate describe` to inspect the compiled scope. Run `gate status` as
+root or the Gate service user to see which devices and certificates are
+ready. A tunnel can exist before Tailscale signs in. An active listener
+therefore only confirms that Gate has bound its sockets.
+
+For `tls.tailscale`, Gate sets `services.tailscale.permitCertUid` to
+`"gate"`. Each hostname gets its own systemd service and daily timer.
+The service runs `tailscale cert` at boot and on timer events, retries
+failed fetches after one minute and asks Gate to reload successful
+exports from `/var/lib/gate-tailscale/<hostname>/`. To inspect a fetch,
+run `journalctl -u gate-tailscale-certs@web.example-tailnet.ts.net.service`
+with your own hostname. The local daemon determines which names it can
+issue. Each must be a full `.ts.net` hostname without aliases.
+
 ## Browser access
 
 ```nix

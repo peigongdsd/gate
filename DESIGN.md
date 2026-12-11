@@ -7,7 +7,7 @@ A NixOS configuration chooses the listeners, applications and access policies of
 1. Import `gate.nixosModules.gate` and enable `services.gate`. Each virtual host declares its canonical public origin, listener names, default access policy and routes.
 2. Evaluation resolves route, pool, policy and certificate references, and checks listener conflicts. The renderer produces a Rust module of static, typed tables. The generated source is available as `config.system.build.gateSource`.
 3. Crane builds the locked Rust dependency graph separately, then compiles the site tables and proxy implementation. Both stages use Cargo's release profile with optimization level 3, ThinLTO and one codegen unit per crate. The resulting `config.system.build.gate` derivation includes paths to referenced Nix store assets. The executable's `describe` command prints a SHA-256 digest of its source configuration and a routing inventory.
-4. The generation's systemd unit runs that executable as the dedicated Gate user. It uses low-port capabilities only when the listener set needs them. Readiness covers bound ports. Certificate availability is tracked separately so DNS issuance can complete after boot.
+4. The generation's systemd unit runs that executable as the dedicated Gate user. It uses low-port capabilities only when the listener set needs them. Readiness covers required IP sockets. An absent Tailscale interface can come online later. Certificate availability is tracked separately so DNS issuance can complete after boot.
 5. A site or policy change produces another binary. System-generation rollback restores the previous executable. The ACME directory and redb state follow their own lifetimes.
 
 ## The Nix to Rust boundary
@@ -94,9 +94,11 @@ also fail the configured package build.
 
 [Ingress](src/ingress.rs) registers once with Pingora. Its work-stealing runtime uses the smaller of 16 and the available CPU count. All TCP listeners and private HTTP/3 bridges share these workers. Each keeps its own gateway, hostname bindings, transport callbacks, compression settings, upstream connections and round-robin counters. Adding a listener adds accept tasks without allocating another Pingora worker pool. Busy listeners can compete for CPU time.
 
-Each HTTP/3 listener still runs Quinn on a separate two-worker runtime. Blocking operations can create additional threads on demand. The worker limit applies only to the shared asynchronous Pingora pool.
+An unrestricted listener uses Pingora's inherited TCP socket table and, for HTTP/3, a separate two-worker Quinn runtime. A failed bind on these listeners causes Gate to exit so systemd can restart it.
 
-Ingress reports all child socket addresses to Pingora and passes the inherited socket table and shutdown signal to every child. A supervisor waits for the listening services to finish on shutdown. If one panics during binding or returns before shutdown, Gate exits with an error so systemd can restart the full set. The existing readiness check still waits for the configured sockets.
+[Device-bound listeners](src/device.rs) use Linux `SO_BINDTODEVICE` on both TCP and UDP before binding. Each interface gets its own Pingora descriptor table because Pingora keys descriptors by address and port. This allows distinct interfaces to bind the same wildcard address and port. Device-bound Quinn endpoints share the ingress runtime. A listener's HTTP/3 bridge stays up across device changes.
+
+A task checks each configured device's kernel index once a second. When the index disappears or changes, the task shuts down that device's accept loops and opens new sockets when the device returns. It never falls back to an unrestricted socket. `gate status` reports the state of each device and the loaded TLS hosts. The state lock is used only for transitions, readiness and status.
 
 ## Request handling
 
