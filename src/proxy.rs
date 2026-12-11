@@ -104,6 +104,10 @@ fn canon(path: &str) -> Option<String> {
             } else {
                 out.extend(format!("%{v:02X}").bytes())
             }
+        } else if c >= 128 {
+            // Clients should percent-encode non-ASCII bytes. Encode raw ones
+            // here so that routing and upstreams only ever see ASCII paths.
+            out.extend(format!("%{c:02X}").bytes())
         } else {
             if matches!(c, b'\\' | b'?' | b'#') || c <= 32 || c == 127 {
                 return None;
@@ -112,6 +116,7 @@ fn canon(path: &str) -> Option<String> {
         }
     }
     let s = String::from_utf8(out).ok()?;
+    debug_assert!(s.is_ascii());
     (!s.split('/').any(|x| x == "." || x == "..")).then_some(s)
 }
 
@@ -933,6 +938,14 @@ mod tests {
             format!("https://docs.test{query}")
         );
         assert_eq!(canon("/file%3F%23").as_deref(), Some("/file%3F%23"));
+        // Routing only ever sees ASCII. Raw and encoded spellings agree.
+        assert_eq!(canon("/café").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/caf%C3%A9").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/caf%c3%a9").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/%7Euser").as_deref(), Some("/~user"));
+        for path in ["/", "/a/b", "/café/ü", "/%E2%82%AC", "/x%20y", "/a:b@c"] {
+            assert!(canon(path).unwrap().is_ascii(), "{path}");
+        }
         for invalid in [
             "", "relative", "//other", "/a?b", "/a#b", "/a\\b", "/a b", "/a\nb",
         ] {

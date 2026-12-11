@@ -197,7 +197,9 @@ impl RouteTable {
     }
 
     pub fn select<'p>(&self, path: &'p str) -> Result<Option<(RouteId, Option<Captures<'p>>)>> {
-        let Some(select) = self.selector.filter(|_| path.is_ascii()) else {
+        // canon() percent-encodes every non-ASCII byte before routing.
+        ensure!(path.is_ascii(), "non-ASCII path after canonicalization");
+        let Some(select) = self.selector else {
             return Ok(self.ordered(path));
         };
         let Some(id) = select(path.as_bytes()) else {
@@ -272,7 +274,7 @@ fn configured_routing_tables_compile() -> Result<()> {
             .chain(host.table_prefixes.iter().copied())
             .chain(["/"])
         {
-            for suffix in ["", "/", "i", "/item", "/é"] {
+            for suffix in ["", "/", "i", "/item", "%C3%A9"] {
                 let path = format!("{prefix}{suffix}");
                 assert_eq!(
                     table.select(&path)?.map(|(id, _)| id),
