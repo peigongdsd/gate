@@ -11,6 +11,9 @@ pkgs.testers.runNixOSTest {
             owner = edge.succeed(f"stat -c '%a:%U:%G' {directory}").strip()
             assert owner == "700:gate:gate", (directory, owner)
     edge.wait_for_open_port(9443)
+    with subtest("TLS 1.3 hybrid and classical key exchange"):
+        for group in ["X25519MLKEM768", "X25519"]:
+            edge.succeed(f"openssl s_client -connect 127.0.0.1:9443 -servername app.test -verify_hostname app.test -CAfile /run/fixture/ca.pem -verify_return_error -tls1_3 -groups {group} -brief </dev/null")
     edge.wait_for_open_port(9444)
     c = "curl -sS --cacert /run/fixture/ca.pem -c /tmp/jar -b /tmp/jar "
     base = "https://app.test:9443"
