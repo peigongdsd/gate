@@ -67,6 +67,10 @@ let
       http3 = boolToString l.http3;
       compression = toString l.compressionLevel;
       redirect_plain = boolToString l.redirectPlainHTTP;
+      scope =
+        if l.transport == "tailscale" then "Scope::Overlay(${quote (builtins.head l.interfaces)})"
+        else if l.interfaces == [ ] then "Scope::Any"
+        else "Scope::Devices(${strings l.interfaces})";
       binds = strings (
         map (
           addr: (if lib.hasInfix ":" addr then "[${addr}]" else addr) + ":${toString l.port}"

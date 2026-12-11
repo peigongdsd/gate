@@ -16,7 +16,7 @@ rustls-native-certs = "0.8"
 x509-parser = "0.16"
 http = "1"
 bytes = "1"
-tokio = { version = "1", features = ["time", "net", "signal", "sync", "io-util", "fs"] }
+tokio = { version = "1", features = ["macros", "time", "net", "signal", "sync", "io-util", "fs"] }
 url = "2"
 anyhow = "1"
 openidconnect = { version = "4", features = ["reqwest"] }
@@ -43,9 +43,9 @@ regex = "1"
 ipnet = "2"
 md-5 = "0.10"
 subtle = "2"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "net"] }
 mime_guess = "2"
-socket2 = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
 percent-encoding = "2"
 httparse = "1"
 

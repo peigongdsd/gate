@@ -1,4 +1,5 @@
 mod auth;
+mod device;
 mod index;
 mod ingress;
 mod model;
@@ -25,7 +26,7 @@ fn main() -> Result<()> {
                 Sha256::digest(include_bytes!("site.rs"))
             );
             for l in SITE.listeners {
-                println!("listener {} {:?}", l.name, l.binds);
+                println!("listener {} {:?} {:?}", l.name, l.binds, l.scope);
             }
             for (i, h) in SITE.hosts.iter().enumerate() {
                 println!("host {} {}", h.name, h.origin);

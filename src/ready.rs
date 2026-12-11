@@ -67,6 +67,7 @@ pub fn notify() -> Result<()> {
     let expected = SITE
         .listeners
         .iter()
+        .filter(|l| matches!(l.scope, crate::model::Scope::Any))
         .flat_map(|l| l.binds)
         .map(|s| s.parse().map(key))
         .collect::<std::result::Result<HashSet<_>, _>>()?;
@@ -74,6 +75,10 @@ pub fn notify() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
             if expected.is_subset(&listening())
+                && SITE
+                    .listeners
+                    .iter()
+                    .all(|l| crate::device::ready(l.name, &l.scope))
                 && SITE
                     .listeners
                     .iter()

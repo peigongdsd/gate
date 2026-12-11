@@ -135,34 +135,42 @@ let
     message = "services.gate." + message;
   };
   mapRules = attrs: f: lib.concatLists (lib.mapAttrsToList f attrs);
-  endpoints = lib.concatLists (
-    lib.mapAttrsToList (
-      n: l:
-      map (addr: {
-        inherit addr;
-        inherit (l) port;
-      }) l.addresses
-    ) cfg.listeners
-  );
-  conflicts =
-    a: b:
-    a.port == b.port
-    && (
-      a.addr == b.addr
-      || (
-        lib.hasInfix ":" a.addr == lib.hasInfix ":" b.addr
-        && (
-          builtins.elem a.addr [
-            "::"
-            "0.0.0.0"
-          ]
-          || builtins.elem b.addr [
-            "::"
-            "0.0.0.0"
-          ]
-        )
-      )
-    );
+  ts = config.services.tailscale;
+  # Resolve presets once, so validation, firewall rules and generated sockets agree.
+  listeners = lib.mapAttrs (
+    _: l:
+    if l.transport == "tailscale" then
+      l // {
+        interfaces = [ ts.interfaceName ];
+        addresses = [ "0.0.0.0" "::" ];
+      }
+    else
+      l
+  ) cfg.listeners;
+  validDevice = name:
+    builtins.match "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}" name != null
+    && name != "default"; # reserved by networking.firewall.allInterfaces
+  endpoints = lib.concatMap (
+    l: map (addr: {
+      inherit (l) interfaces port;
+      ipv6 = lib.hasInfix ":" addr;
+      address =
+        if lib.hasInfix ":" addr && !lib.hasInfix "." addr then
+          (lib.network.ipv6.fromString addr).address
+        else
+          addr;
+    }) l.addresses
+  ) (builtins.attrValues listeners);
+  wildcard = e: builtins.elem e.address [ "0.0.0.0" "0:0:0:0:0:0:0:0" ];
+  conflicts = a: b:
+    a.port == b.port && a.ipv6 == b.ipv6
+    && (a.address == b.address || wildcard a || wildcard b)
+    && (a.interfaces == [ ] || b.interfaces == [ ] || lib.intersectLists a.interfaces b.interfaces != [ ]);
+  opened = builtins.filter (l: l.openFirewall) (builtins.attrValues listeners);
+  firewallPorts = ls: {
+    allowedTCPPorts = map (l: l.port) ls;
+    allowedUDPPorts = map (l: l.port) (builtins.filter (l: l.http3) ls);
+  };
   allowedPolicy = p: p == "public" || builtins.hasAttr p cfg.accessPolicies;
   checks = [
     (rule (
@@ -170,9 +178,9 @@ let
     ) "enable requires listeners and virtualHosts")
     (rule (builtins.all (
       a: builtins.length (builtins.filter (conflicts a) endpoints) == 1
-    ) endpoints) "listeners overlap")
+    ) endpoints) "listeners overlap on the same address, port and interface")
   ]
-  ++ mapRules cfg.listeners (
+  ++ mapRules listeners (
     n: l:
     let
       names = lib.concatLists (
@@ -185,6 +193,16 @@ let
       (rule (
         !(l.http3 || l.redirectPlainHTTP) || l.protocol == "https"
       ) "listeners.${n}.http3 requires TLS")
+      (rule (
+        l.transport != "tailscale" || (
+          ts.enable && ts.interfaceName != "userspace-networking"
+          && !(builtins.any (f: builtins.match "([[:space:]]*|.*[[:space:]])--?tun([=[:space:]].*)?" f != null) ts.extraDaemonFlags)
+          && cfg.listeners.${n}.interfaces == [ ] && cfg.listeners.${n}.addresses == [ ]
+        )
+      ) "listeners.${n} requires Tailscale with a single kernel interface. Set services.tailscale.interfaceName and omit addresses, interfaces and --tun overrides")
+      (rule (
+        builtins.all validDevice l.interfaces && l.interfaces == lib.unique l.interfaces
+      ) "listeners.${n} requires distinct, valid Linux interface names")
       (rule (l.addresses != [ ] && names != [ ]) "listeners.${n} needs an address and host")
       (rule (names == lib.unique names) "listeners.${n} has duplicate hostnames")
     ]
@@ -347,7 +365,8 @@ let
       throw (lib.concatStringsSep "\n" failures)
     else
       import ./render.nix {
-        inherit lib pkgs cfg redirectOrigin;
+        inherit lib pkgs redirectOrigin;
+        cfg = cfg // { inherit listeners; };
         certs = acme;
       };
   package = pkgs.callPackage ./package.nix { inherit site gateCrane; };
@@ -379,19 +398,22 @@ in
       ]) "raw" "Read a raw secret or extract the secure link secret from an nginx set directive.";
     } "Named secrets for expiring download links. Select a key with the route's signedLink option.";
     listeners = collection {
-      addresses = req (types.listOf types.str) "IPv4 or IPv6 addresses to bind. Write IPv6 addresses without brackets.";
+      transport = opt (types.enum [ "ip" "tailscale" ]) "ip"
+        "Use ordinary IP sockets or bind IPv4 and IPv6 to the kernel interface configured by services.tailscale.";
+      interfaces = list "Limit IP sockets to these Linux interfaces. An empty list accepts all interfaces. Omit for Tailscale.";
+      addresses = list "IPv4 or IPv6 addresses to bind, without brackets. Required for IP listeners. Omit for Tailscale.";
       port = req types.port "TCP port to listen on. HTTP/3 also uses this port over UDP.";
       protocol = req (types.enum [
         "http"
         "https"
       ]) "Accept plain HTTP or serve HTTPS with certificates supplied by the virtual hosts.";
-      openFirewall = flag "Open the TCP port in the NixOS firewall and the UDP port when HTTP/3 is enabled.";
+      openFirewall = flag "Open TCP and, for HTTP/3, UDP in the NixOS firewall. Scoped listeners open ports only on their interfaces.";
       http3 = flag "Accept HTTP/3 over QUIC and advertise it to clients of this HTTPS listener.";
       redirectPlainHTTP = flag "Redirect plain HTTP requests arriving on this HTTPS port to the canonical origin with status 307.";
       compressionLevel =
         opt (types.ints.between 0 9) 0
           "Response compression level from 0 to 9. Zero disables compression.";
-    } "Named sockets shared by virtual hosts. Each address and port combination must be unique.";
+    } "Named sockets shared by virtual hosts. Overlapping addresses and ports require disjoint interfaces.";
     upstreams = collection {
       endpoints = req (types.listOf (sub {
         address = optionalText "Backend hostname or IP address, without a scheme or port.";
@@ -516,12 +538,11 @@ in
       group = "gate";
     };
     users.groups.gate = { };
-    networking.firewall.allowedUDPPorts = lib.mapAttrsToList (_: l: l.port) (
-      lib.filterAttrs (_: l: l.openFirewall && l.http3) cfg.listeners
-    );
-    networking.firewall.allowedTCPPorts = lib.mapAttrsToList (_: l: l.port) (
-      lib.filterAttrs (_: l: l.openFirewall) cfg.listeners
-    );
+    networking.firewall = firewallPorts (builtins.filter (l: l.interfaces == [ ]) opened) // {
+      interfaces = lib.genAttrs (lib.unique (lib.concatMap (l: l.interfaces) opened)) (
+        dev: firewallPorts (builtins.filter (l: builtins.elem dev l.interfaces) opened)
+      );
+    };
     systemd.services.gate = {
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];

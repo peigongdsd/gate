@@ -1,6 +1,6 @@
 // HTTP/3 terminates on the public UDP port. A private per-listener Unix socket
 // sends every accepted request through exactly the same Pingora policy hooks.
-use crate::{model::Listener, routing::ListenerHosts, tls};
+use crate::{device, ingress::Plan, model::Listener, tls};
 use anyhow::{Context, Result};
 use bytes::{Buf, Bytes};
 use http_body_util::BodyExt;
@@ -17,67 +17,63 @@ pub fn socket(l: &Listener) -> PathBuf {
     PathBuf::from(std::env::var_os("RUNTIME_DIRECTORY").unwrap_or_else(|| "/run/gate".into()))
         .join(format!("h3-{index}.sock"))
 }
-pub fn start(
-    l: &'static Listener,
-    cache: Arc<tls::Certificates>,
-    hosts: Arc<ListenerHosts>,
-    bridge: PathBuf,
-) -> Result<()> {
+pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Vec<quinn::Endpoint>> {
+    if !plan.listener.http3 {
+        return Ok(Vec::new());
+    }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
-        .with_cert_resolver(Arc::new(tls::Resolver(cache, hosts)));
+        .with_cert_resolver(Arc::new(tls::Resolver(
+            plan.cache.clone(),
+            plan.hosts.clone(),
+        )));
     tls.alpn_protocols = vec![b"h3".to_vec()];
     let cfg = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(tls)?,
     ));
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let mut ends = Vec::new();
-    {
-        let _guard = rt.enter();
-        for addr in l.binds {
-            let a: std::net::SocketAddr = addr.parse()?;
-            let sock = socket2::Socket::new(
-                socket2::Domain::for_address(a),
-                socket2::Type::DGRAM,
-                Some(socket2::Protocol::UDP),
-            )?;
-            if a.is_ipv6() {
-                sock.set_only_v6(true)?
-            }
-            sock.set_nonblocking(true)?;
-            sock.bind(&a.into())?;
-            ends.push(quinn::Endpoint::new(
+    plan.listener
+        .binds
+        .iter()
+        .map(|addr| {
+            let sock = device::bind(addr, socket2::Type::DGRAM, interface)?;
+            Ok(quinn::Endpoint::new(
                 Default::default(),
                 Some(cfg.clone()),
                 sock.into(),
                 Arc::new(quinn::TokioRuntime),
-            )?);
-        }
-    }
-    let bridge: Arc<Path> = bridge.into();
-    std::thread::spawn(move || {
-        rt.block_on(async move {
-            futures_util::future::join_all(ends.into_iter().map(|ep| {
-                let bridge = bridge.clone();
-                async move {
-                    while let Some(incoming) = ep.accept().await {
-                        let bridge = bridge.clone();
-                        tokio::spawn(async move {
-                            if let Ok(conn) = incoming.await {
-                                let _ = serve(conn, bridge).await;
-                            }
-                        });
-                    }
-                }
-            }))
-            .await;
+            )?)
         })
-    });
+        .collect()
+}
+
+pub async fn accept(ends: &[quinn::Endpoint], bridge: PathBuf) {
+    let bridge: Arc<Path> = bridge.into();
+    futures_util::future::join_all(ends.iter().map(|ep| async {
+        while let Some(incoming) = ep.accept().await {
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                if let Ok(conn) = incoming.await {
+                    let _ = serve(conn, bridge).await;
+                }
+            });
+        }
+    }))
+    .await;
+}
+
+pub fn start(plan: &Plan) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let ends = {
+        let _guard = rt.enter();
+        bind(plan, None)?
+    };
+    let path = socket(plan.listener);
+    std::thread::spawn(move || rt.block_on(accept(&ends, path)));
     Ok(())
 }
 async fn serve(conn: quinn::Connection, bridge: Arc<Path>) -> Result<()> {

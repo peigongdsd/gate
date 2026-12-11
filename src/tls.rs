@@ -132,8 +132,9 @@ impl Certificates {
                             Err(e) => format!("error {e}"),
                         },
                         b'S' => format!(
-                            "loaded TLS hosts: {:?}",
-                            cache.pairs.read().unwrap().keys().collect::<Vec<_>>()
+                            "loaded TLS hosts: {:?}{}",
+                            cache.pairs.read().unwrap().keys().collect::<Vec<_>>(),
+                            crate::device::status()
                         ),
                         _ => "error unknown command".into(),
                     };

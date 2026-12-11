@@ -15,7 +15,15 @@ pub struct PolicyId(pub usize);
 pub struct NetworkId(pub usize);
 
 #[derive(Debug)]
+pub enum Scope {
+    Any,
+    Devices(&'static [Text]),
+    /// An overlay daemon may create this device after Gate starts.
+    Overlay(Text),
+}
+#[derive(Debug)]
 pub struct Listener {
+    pub scope: Scope,
     pub name: Text,
     pub names: &'static [(Text, HostId)],
     pub binds: &'static [Text],
