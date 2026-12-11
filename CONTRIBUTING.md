@@ -10,7 +10,7 @@ After changing module options, regenerate the [options reference](docs/options.m
 with `nix build .#options && cat result > docs/options.md`.
 The `options` check compares the committed reference with the module output.
 
-Run the same checks as Gitea from the repository root on Linux. Enable Nix
+Run the same checks as GitHub Actions from the repository root on Linux. Enable Nix
 flakes and make KVM available to the Nix builder and to the user running the
 benchmark.
 
@@ -44,7 +44,7 @@ when their inputs are unchanged.
 
 ## Reading the benchmark
 
-After the correctness checks, Gitea builds the NixOS test driver and runs it
+After the correctness checks, GitHub Actions builds the NixOS test driver and runs it
 directly. Each run boots a fresh four-vCPU guest, even on a Nix cache hit.
 The JSON in the workflow log contains all three rounds and their medians.
 To reproduce it, run the benchmark command above on its own.
@@ -84,12 +84,6 @@ dependencies** step to confirm a cache hit.
 
 ## Publishing
 
-[Gitea](https://git.krusllee.com:19443/pllee/gate) is the source of truth.
-A push to `main` runs [CI](.gitea/workflows/ci.yml) on the NixOS runner.
-After the checks pass, the workflow verifies that the tested commit is still
-the tip of Gitea's `main` and fast-forwards [GitHub](https://github.com/peigongdsd/gate)
-to that commit. A failed check leaves the mirror untouched. Tags and releases
-are published separately.
-
-The publish step uses the repository secret `GATE_MIRROR_KEY`, a write-enabled
-deploy key for the GitHub mirror. Keep the runner restricted to trusted pushes.
+[GitHub](https://github.com/peigongdsd/gate) is the canonical repository.
+Open pull requests there and publish releases from GitHub. Gitea no longer
+runs CI or pushes commits to GitHub.

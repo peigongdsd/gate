@@ -18,7 +18,7 @@ for that host.
 - 🧪 **Mistakes fail the build.** Bad regexes, unknown upstreams or policies, and invalid origins stop `nixos-rebuild`, not production traffic.
 - 🔐 **OIDC sign-in and group policies built in.** Protect apps that have no login of their own.
 - ⏪ **Rolls back with the system.** The proxy, its routes and its policies live in the same NixOS generation as the services behind them.
-- 🌐 **Modern transport.** HTTP/1.1, HTTP/2 and HTTP/3, ACME certificates reloaded without dropping connections, and public and Tailscale sites on the same port.
+- 🌐 **Modern transport.** HTTP/1.1, HTTP/2 and experimental HTTP/3, ACME certificates reloaded without dropping connections, and public and Tailscale sites on the same port.
 
 ## Contents
 
@@ -278,6 +278,7 @@ Things to know first:
 - **NixOS on Linux only.** Gate is configured through its NixOS module.
 - **Single host.** OIDC sessions are stored locally in redb. One native OIDC provider per virtual host.
 - **Restarts on route changes.** A new route or policy means a new binary and a service restart. Certificate renewals reload without one.
+- **HTTP/3 is experimental.** The version of Pingora we use [doesn't handle HTTP/3 natively](https://github.com/cloudflare/pingora/issues/905), so Gate accepts QUIC connections with Quinn and forwards requests to Pingora over a local Unix socket. We test this path in CI, but major HTTP/3 work is on hold pending native support in Pingora.
 - **WebSockets use HTTP/1.1.** HTTP/3 carries ordinary request/response streaming.
 - **A typed routing model, not nginx syntax.** Port each application's routes deliberately, including auth callbacks, static aliases, WebSockets and custom headers.
 
