@@ -48,14 +48,21 @@ fn main() {
                 .unwrap();
                 selectors.push(format!("Some(host_{i})"));
             }
-            Err(e @ (Error::Unsupported(_) | Error::Budget(_))) if prefixes.is_empty() => {
+            Err(
+                e @ (Error::Unsupported { .. }
+                | Error::Automaton { .. }
+                | Error::NativeTooLarge { .. }),
+            ) if prefixes.is_empty() => {
                 println!(
                     "cargo:warning=Gate host {} uses the original selector: {e}",
                     host.name
                 );
                 selectors.push("None".to_owned());
             }
-            Err(e) => panic!("Gate routing for {}: {e}", host.name),
+            Err(e) => {
+                eprintln!("{}", gate_codegen::explain(host.name, &rules, prefixes, &e));
+                std::process::exit(1);
+            }
         }
     }
     writeln!(

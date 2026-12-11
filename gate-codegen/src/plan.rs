@@ -1,6 +1,6 @@
 //! Partition the machine by input history, never by the spelling of a regex
 //! or by marking a shared DFA state as belonging to a particular prefix.
-use super::{automaton, Error, Result, State, MAX_STATES};
+use super::{automaton, encode, Error, Result, State, MAX_STATES};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -20,16 +20,20 @@ impl Trie {
         let mut nodes = vec![Trie::default()];
         // Sort parents before children so redundant hints consume no trie budget.
         for path in prefixes.iter().copied().collect::<BTreeSet<_>>() {
-            if !path
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'%' | b'#' | b'\\'))
-                || !path.starts_with('/')
+            // Non-ASCII bytes are allowed and matched in their percent-encoded
+            // form, like literal locations. A literal % would be ambiguous.
+            if !path.bytes().all(|b| {
+                !b.is_ascii() || (b.is_ascii_graphic() && !matches!(b, b'?' | b'%' | b'#' | b'\\'))
+            }) || !path.starts_with('/')
                 || (path != "/"
                     && path[1..]
                         .split('/')
                         .any(|s| matches!(s, "" | "." | ".." | "_gate")))
             {
-                return Err(Error::Invalid(format!("invalid table prefix {path:?}")));
+                return Err(Error::Invalid {
+                    rule: None,
+                    message: format!("invalid table prefix {path:?}"),
+                });
             }
             if path == "/" {
                 nodes[0].terminal = true;
@@ -37,7 +41,7 @@ impl Trie {
             }
             // /ap ends at its own EOI or a slash, never inside /api.
             let mut i = 0;
-            for b in path.bytes().chain([b'/']) {
+            for b in encode(path).bytes().chain([b'/']) {
                 if nodes[i].terminal {
                     break;
                 }
@@ -45,7 +49,10 @@ impl Trie {
                 i = *nodes[i].children.entry(b).or_insert(next);
                 if i == next {
                     if next >= MAX_STATES {
-                        return Err(Error::Budget("prefix trie"));
+                        return Err(Error::Automaton {
+                            budget: "prefix trie",
+                            limit: MAX_STATES,
+                        });
                     }
                     nodes.push(Trie::default());
                 }
@@ -100,7 +107,10 @@ impl Plan {
                 });
             }
             if keys.len() > MAX_STATES * 3 {
-                return Err(Error::Budget("partition states"));
+                return Err(Error::Automaton {
+                    budget: "partition states",
+                    limit: MAX_STATES * 3,
+                });
             }
             states.push(row);
         }

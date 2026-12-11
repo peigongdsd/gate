@@ -3,7 +3,21 @@ use super::{plan::Plan, Error, Result, ALPHABET};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
+/// Generated Rust for the native part of one host's selector.
+pub(super) const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
+/// Cells in the transition table of one host's selector.
+pub(super) const TABLE_CELL_LIMIT: usize = 4 * 1024 * 1024;
+
+fn native_states(plan: &Plan) -> usize {
+    plan.table.iter().filter(|&&t| !t).count()
+}
+
+fn too_large(plan: &Plan) -> Error {
+    Error::NativeTooLarge {
+        states: native_states(plan),
+        limit: SOURCE_LIMIT,
+    }
+}
 
 fn terminal(plan: &Plan, i: usize) -> bool {
     plan.states[i].next.iter().all(|&s| s == i)
@@ -18,11 +32,11 @@ fn answer(plan: &Plan, i: usize) -> String {
 
 // The table contains the union of all requested residual machines. A row
 // stores pre-multiplied successor offsets followed by its end-of-input result.
-fn table(plan: &Plan, src: &mut String) -> Vec<usize> {
+fn table(plan: &Plan, src: &mut String) -> Result<Vec<usize>> {
     let ids: Vec<_> = (0..plan.states.len()).filter(|&i| plan.table[i]).collect();
     let mut offsets = vec![0; plan.states.len()];
     if ids.is_empty() {
-        return offsets;
+        return Ok(offsets);
     }
     let mut columns = BTreeMap::new();
     let mut representatives = vec![];
@@ -38,6 +52,13 @@ fn table(plan: &Plan, src: &mut String) -> Vec<usize> {
         });
     }
     let width = columns.len();
+    if ids.len() * (width + 1) > TABLE_CELL_LIMIT {
+        return Err(Error::TableTooLarge {
+            states: ids.len(),
+            classes: width,
+            limit: TABLE_CELL_LIMIT,
+        });
+    }
     for (row, &id) in ids.iter().enumerate() {
         offsets[id] = row * (width + 1);
     }
@@ -76,7 +97,7 @@ fn table(plan: &Plan, src: &mut String) -> Vec<usize> {
     }}"#
     )
     .unwrap();
-    offsets
+    Ok(offsets)
 }
 
 struct Native<'a> {
@@ -84,6 +105,8 @@ struct Native<'a> {
     offsets: Vec<usize>,
     shared: Vec<bool>,
     pending: BTreeSet<usize>,
+    // Where the native code starts in the output. The table comes first.
+    base: usize,
 }
 
 impl Native<'_> {
@@ -108,8 +131,8 @@ impl Native<'_> {
         Ok(())
     }
     fn block(&mut self, src: &mut String, i: usize, depth: usize) -> Result<()> {
-        if src.len() > SOURCE_LIMIT {
-            return Err(Error::Budget("generated Rust"));
+        if src.len() - self.base > SOURCE_LIMIT {
+            return Err(too_large(self.plan));
         }
         writeln!(
             src,
@@ -152,7 +175,8 @@ impl Native<'_> {
 
 pub(super) fn render(plan: &Plan) -> Result<String> {
     let mut src = String::new();
-    let offsets = table(plan, &mut src);
+    let offsets = table(plan, &mut src)?;
+    let base = src.len();
     if plan.table[0] {
         src.push_str("table(path, 0)\n");
     } else {
@@ -170,6 +194,7 @@ pub(super) fn render(plan: &Plan) -> Result<String> {
             offsets,
             shared,
             pending: BTreeSet::from([0]),
+            base,
         };
         let mut emitted = BTreeSet::new();
         src.push_str(
@@ -185,8 +210,8 @@ pub(super) fn render(plan: &Plan) -> Result<String> {
         }
         src.push_str("_ => unreachable!(),\n} }\n");
     }
-    if src.len() > SOURCE_LIMIT {
-        return Err(Error::Budget("generated Rust"));
+    if src.len() - base > SOURCE_LIMIT {
+        return Err(too_large(plan));
     }
     Ok(src)
 }

@@ -234,10 +234,10 @@ let
           p:
           validPath p
           && (p == "/" || !lib.hasSuffix "/" p)
-          && builtins.match "[!-~]+" p != null
+          && builtins.match "[^[:space:][:cntrl:]]+" p != null
           && !lib.hasInfix "#" p
         ) h.routing.tablePrefixes
-      ) "virtualHosts.${n}.routing.tablePrefixes requires ASCII segment paths without a trailing slash, or /")
+      ) "virtualHosts.${n}.routing.tablePrefixes requires segment paths without whitespace or a trailing slash, or /")
       (rule (
         builtins.all hostName ([ n ] ++ h.serverAliases)
         && builtins.match ("(http|https)://" + lib.escapeRegex n + "(:[0-9]+)?") h.publicOrigin != null
