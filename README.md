@@ -144,6 +144,10 @@ Gate can put any application behind your identity provider. It redirects
 signed-out visitors to the provider, validates the ID token and keeps the
 session itself. Each route can require sign-in, a group, or nothing.
 
+To extend the quick start, remove the host’s `access = "public";` from
+`proxy.nix` and add the following settings in a separate NixOS module.
+Register `https://app.example.net/_gate/oidc/callback` with your provider.
+
 ```nix
 services.gate = {
   oidc.providers.company = {
