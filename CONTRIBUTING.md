@@ -1,5 +1,11 @@
 # Testing Gate
 
+Use `nix develop` for the pinned Rust toolchain and native dependencies. The
+locked workspace requires Rust 1.95 or newer. Before submitting a change run
+`cargo fmt --all --check` and
+`cargo clippy --locked --workspace --all-targets -- -D clippy::all`.
+Both checks are part of `nix flake check`.
+
 Run the same checks as Gitea from the repository root on Linux. Enable Nix
 flakes and make KVM available to the Nix builder and to the user running the
 benchmark.

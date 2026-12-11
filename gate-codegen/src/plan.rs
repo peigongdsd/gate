@@ -41,7 +41,7 @@ impl Trie {
             }
             // /ap ends at its own EOI or a slash, never inside /api.
             let mut i = 0;
-            for b in encode(path).bytes().chain([b'/']) {
+            for b in encode(path).bytes().chain(*b"/") {
                 if nodes[i].terminal {
                     break;
                 }

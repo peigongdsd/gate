@@ -34,7 +34,26 @@
           default = self.packages.${system}.gate;
         }
       );
-      checks = each (system: {
+      devShells = each (system:
+        let pkgs = nixpkgs.legacyPackages.${system};
+        in {
+          default = pkgs.mkShell {
+            inputsFrom = [ self.packages.${system}.gate ];
+            packages = with pkgs; [ cargo rustc rustfmt clippy ];
+          };
+        });
+      checks = each (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          craneLib = crane.mkLib pkgs;
+          package = self.packages.${system}.gate;
+        in {
+        fmt = craneLib.cargoFmt { inherit (package) src; };
+        clippy = craneLib.cargoClippy {
+          inherit (package) src cargoArtifacts;
+          inherit (package.checkInputs) nativeBuildInputs buildInputs;
+          cargoClippyExtraArgs = "--workspace --all-targets -- -D clippy::all";
+        };
         inherit (self.packages.${system}) gate;
         render = import ./tests/render.nix {
           pkgs = nixpkgs.legacyPackages.${system};
