@@ -6,6 +6,10 @@ pkgs.testers.runNixOSTest {
     import re
     edge.start()
     edge.wait_for_unit("gate.service")
+    with subtest("private Gate runtime and session directories"):
+        for directory in ["/run/gate", "/var/lib/gate"]:
+            owner = edge.succeed(f"stat -c '%a:%U:%G' {directory}").strip()
+            assert owner == "700:gate:gate", (directory, owner)
     edge.wait_for_open_port(9443)
     edge.wait_for_open_port(9444)
     c = "curl -sS --cacert /run/fixture/ca.pem -c /tmp/jar -b /tmp/jar "

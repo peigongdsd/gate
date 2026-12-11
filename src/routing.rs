@@ -160,6 +160,21 @@ impl RouteTable {
         let mut login_provider = None;
         for (i, route) in host.routes.all.iter().enumerate() {
             validate_headers(route).with_context(|| format!("headers for {}", route.path))?;
+            if let Action::Redirect { origin, .. } = route.action {
+                if !origin.is_empty() {
+                    let url = url::Url::parse(origin).context("invalid redirect origin")?;
+                    ensure!(
+                        matches!(url.scheme(), "http" | "https")
+                            && url.has_host()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                            && url.path() == "/"
+                            && url.query().is_none()
+                            && url.fragment().is_none(),
+                        "expected a fixed HTTP(S) redirect origin"
+                    );
+                }
+            }
             if let Some(id) = route.policy {
                 if let AuthBackend::Oidc(provider) = site.policies[id.0].backend {
                     login_provider = Some(&site.providers[provider.0]);

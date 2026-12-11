@@ -52,7 +52,7 @@ let
         "Start login for eligible browser requests or always return 401 when the session is missing.";
     websocket = flag "Allow HTTP/1.1 WebSocket upgrades on this route.";
     stripPrefix = flag "Remove the matched literal prefix before proxying. The upstream path always starts with a slash.";
-    rewritePath = optionalText "Replace the upstream path, overriding stripPrefix. Use `{path}` for the normalized path or `$1` for a regex capture. Gate preserves the query string.";
+    rewritePath = optionalText "Replace the upstream path, overriding stripPrefix. Use `{path}` or a regex capture such as `$1`. Omit the query and fragment. Gate preserves the original query verbatim.";
     redirect = opt (types.nullOr (sub {
       status = opt (types.enum [
         301
@@ -61,7 +61,7 @@ let
         307
         308
       ]) 302 "HTTP status for this redirect. Use 307 or 308 to preserve the request method.";
-      target = req types.nonEmptyStr "Absolute HTTP(S) URL or local path starting with a slash. Supports `{path}` and regex captures such as `$1`.";
+      target = req types.nonEmptyStr "Local path or absolute HTTP(S) URL with a fixed origin. Use `{path}` and regex captures only in the path. Omit the query and fragment. Gate preserves the original query verbatim.";
     })) null "Redirect the client to another URL and preserve the request query string.";
     file = opt (types.nullOr (sub {
       root = req types.nonEmptyStr "Directory containing the files. The Gate service must be able to read it.";
@@ -95,6 +95,23 @@ let
     dropRequestHeaders = list "Header names to remove before applying upstreamOrigin and requestHeaders.";
     upstreamOrigin = optionalText "Replace an existing Origin header when forwarding to the backend. Empty leaves it unchanged.";
   };
+  validTarget =
+    s:
+    builtins.match "[^[:space:][:cntrl:]?#]*" s != null
+    && !(lib.hasInfix "\\" s);
+  pathTemplate =
+    s:
+    (lib.hasPrefix "/" s && !(lib.hasPrefix "//" s))
+    || lib.hasPrefix "{path}" s
+    || lib.hasPrefix "$" s;
+  # {path} includes its leading slash and can directly follow the origin.
+  redirectOrigin =
+    s:
+    let
+      parts = builtins.match "(https?://[^/@%{}$]+)(/.*|[{]path[}].*)?" s;
+    in
+    if parts == null then "" else builtins.head parts;
+  validRedirect = s: validTarget s && (pathTemplate s || redirectOrigin s != "");
   validPath =
     p:
       lib.hasPrefix "/" p
@@ -236,6 +253,14 @@ let
         )) == 1
         && (r.proxyTo == null || builtins.hasAttr r.proxyTo cfg.upstreams)
       ) "virtualHosts.${n} route needs one valid action")
+      (rule (
+        r.rewritePath == null
+        || r.rewritePath == ""
+        || (validTarget r.rewritePath && pathTemplate r.rewritePath)
+      ) "virtualHosts.${n} rewritePath requires a proxy path without query, fragment, whitespace or backslash")
+      (rule (
+        r.redirect == null || validRedirect r.redirect.target
+      ) "virtualHosts.${n} redirect.target requires a local path or fixed HTTP(S) origin without query or fragment")
       (rule (builtins.all (
         k:
         builtins.match "[a-zA-Z0-9-]+" k != null
@@ -322,7 +347,7 @@ let
       throw (lib.concatStringsSep "\n" failures)
     else
       import ./render.nix {
-        inherit lib pkgs cfg;
+        inherit lib pkgs cfg redirectOrigin;
         certs = acme;
       };
   package = pkgs.callPackage ./package.nix { inherit site gateCrane; };

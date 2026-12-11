@@ -166,7 +166,20 @@
         access = "admin";
         proxyTo = "app";
       };
+      locations."/inspect".access = "public";
+      locations."/inspect".proxyTo = "app";
       patterns = [
+        {
+          regex = "^/rewrite/([a-z]+)$";
+          access = "public";
+          proxyTo = "app";
+          rewritePath = "/inspect/$1";
+        }
+        {
+          regex = "^/move/([a-z]+)$";
+          access = "public";
+          redirect.target = "https://docs.test:8443/guide/$1";
+        }
         {
           regex = "^/files/([a-z.]+)$";
           access = "public";

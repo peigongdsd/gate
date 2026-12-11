@@ -34,7 +34,7 @@ let
       }
       {
         regex = "^/a/";
-        redirect.target = "/two/{path}";
+        redirect.target = "https://docs.test:8443{path}";
       }
     ];
   };
@@ -68,7 +68,14 @@ let
         extra
       ];
     };
-  sourceFor = extra: (evaluate extra).config.system.build.gateSource;
+  # Credential options are consumed by systemd and evaluated separately from site.rs.
+  valid = extra:
+    let
+      cfg = (evaluate extra).config;
+    in
+    (builtins.tryEval (
+      builtins.deepSeq cfg.systemd.services.gate.serviceConfig.LoadCredential cfg.system.build.gateSource.drvPath
+    )).success;
   options = lib.optionAttrSetToDocList { services.gate = (evaluate { }).options.services.gate; };
   undocumented = map (o: o.name) (
     builtins.filter (o: (o.description or null) == null || o.description == "") options
@@ -90,9 +97,21 @@ let
     { services.gate.upstreams.first.endpoints = [ { address = "localhost"; } ]; }
     { services.gate.upstreams.first.tls.serverName = "upstream.test"; }
     { services.gate.oidc.providers.external.scopes = [ "profile" ]; }
+    { services.gate.signedLinks.invalid.secretFile = "/nix/store/example/signing-key"; }
     { services.gate.accessPolicies.native.requireAnyGroup = [ "staff" ]; }
     { services.gate.virtualHosts."render.test".locations."/proxy".access = "other"; }
     { services.gate.virtualHosts."render.test".locations."/empty".redirect.target = ""; }
+    { services.gate.virtualHosts."render.test".locations."/proxy".rewritePath = "/other?foo=bar"; }
+    { services.gate.virtualHosts."render.test".locations."/proxy".rewritePath = "/other#notes"; }
+    { services.gate.virtualHosts."render.test".locations."/proxy".rewritePath = "https://docs.test/"; }
+    { services.gate.virtualHosts."render.test".locations."/go".redirect.target = "/other?foo=bar"; }
+    { services.gate.virtualHosts."render.test".locations."/go".redirect.target = "https://docs.test/#notes"; }
+    { services.gate.virtualHosts."render.test".locations."/go".redirect.target = "//docs.test/"; }
+    {
+      services.gate.virtualHosts."render.test".patterns = [
+        { regex = "^/go/(.*)$"; redirect.target = "https://$1/"; }
+      ];
+    }
     {
       services.gate.virtualHosts."render.test".locations."/empty".file = {
         root = "";
@@ -101,7 +120,9 @@ let
     }
     { services.gate.accessPolicies.empty.forwardAuth.checkUrl = ""; }
   ];
-  generated = sourceFor { };
+  fixture = (evaluate { }).config;
+  generated = fixture.system.build.gateSource;
+  service = fixture.systemd.services.gate.serviceConfig;
   test = pkgs.writeText "render-test.rs" ''
     #[allow(dead_code)]
     #[path = "${../src/model.rs}"]
@@ -139,19 +160,25 @@ let
         assert_eq!(routes[2].matcher, RouteMatch::Exact);
         assert_eq!(routes[3].matcher, RouteMatch::Regex);
         assert_eq!(routes[3].path, r"^/a/(\d+)$");
-        assert!(matches!(routes[3].action, Action::Redirect { target: "/one/$1", .. }));
-        assert!(matches!(routes[4].action, Action::Redirect { target: "/two/{path}", .. }));
+        assert!(matches!(routes[3].action, Action::Redirect { origin: "", target: "/one/$1", .. }));
+        assert!(matches!(routes[4].action, Action::Redirect { origin: "https://docs.test:8443", target: "{path}", .. }));
         assert!(matches!(site.policies[0].backend, AuthBackend::Oidc(id) if site.providers[id.0].name == "external"));
         assert!(matches!(site.policies[1].backend, AuthBackend::Forward { .. }));
     }
   '';
 in
+# The fixture only listens on 8443. It needs no privileged port capability.
+assert service.User == "gate" && service.Group == "gate";
+assert service.NoNewPrivileges && service.PrivateTmp && service.ProtectHome;
+assert service.ProtectSystem == "strict" && service.UMask == "0077";
+assert service.CapabilityBoundingSet == [ ] && service.AmbientCapabilities == [ ];
+assert service.LoadCredential == [ "oidc-external:/run/example/client-secret" ];
 assert lib.assertMsg (
   undocumented == [ ]
 ) "Missing Gate option descriptions for ${lib.concatStringsSep ", " undocumented}";
 assert builtins.all (
   extra:
-  lib.assertMsg (!(builtins.tryEval (sourceFor extra).drvPath).success)
+  lib.assertMsg (!(valid extra))
     "Gate accepted an invalid declaration: ${builtins.toJSON extra}"
 ) invalid;
 assert !(builtins.tryEval (rust.string "line\nbreak")).success;

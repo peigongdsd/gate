@@ -120,6 +120,9 @@ pkgs.testers.runNixOSTest {
     for path in ["/ap", "/ap/item", "/api", "/api/item"]:
         redirect = edge.succeed(base + path + " -o /dev/null -w '%{redirect_url}'")
         assert redirect == "http://edge.test:8099/picked" + path, redirect
+    query = "?tag=one&tag=two&empty=&q=a%26b"
+    location = edge.succeed(base + "/ap/item'" + query + "' -o /dev/null -w '%header{location}'")
+    assert location == "/picked/ap/item" + query, location
     assert edge.succeed(base + "/api/other -o /dev/null -w '%{http_code}'") == "410"
     assert edge.succeed(base + "/ap/other -o /dev/null -w '%{http_code}'") == "404"
     fallback = "curl -sS -H 'Host: fallback.test:8099' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099"

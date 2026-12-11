@@ -105,7 +105,7 @@ fn canon(path: &str) -> Option<String> {
                 out.extend(format!("%{v:02X}").bytes())
             }
         } else {
-            if c == b'\\' || c < 32 || c == 127 {
+            if matches!(c, b'\\' | b'?' | b'#') || c <= 32 || c == 127 {
                 return None;
             }
             out.push(c)
@@ -114,6 +114,22 @@ fn canon(path: &str) -> Option<String> {
     let s = String::from_utf8(out).ok()?;
     (!s.split('/').any(|x| x == "." || x == "..")).then_some(s)
 }
+
+// Check the expanded path before appending the untouched request query.
+// Absolute destinations have a separately validated, constant origin.
+fn redirect_location(origin: &str, path: &str, suffix: &str) -> Option<String> {
+    let bare_origin = !origin.is_empty() && path.is_empty();
+    if (!bare_origin && !path.starts_with('/'))
+        || path.starts_with("//")
+        || path.contains(['?', '#', '\\'])
+        || path.bytes().any(|b| b <= 32 || b == 127)
+        || suffix.contains(['\\', '#'])
+    {
+        return None;
+    }
+    Some(format!("{origin}{path}{suffix}"))
+}
+
 fn cookies(h: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
     h.get_all(header::COOKIE)
         .iter()
@@ -585,15 +601,15 @@ impl ProxyHttp for Gateway {
                 let relative = crate::routes::expand(file.relative, &caps, &path);
                 return crate::routes::file(s, file, r.res_headers, relative).await;
             }
-            Action::Redirect { target, status } => {
-                let url = format!("{}{suffix}", crate::routes::expand(target, &caps, &path));
-                if !((url.starts_with('/') && !url.starts_with("//"))
-                    || ((target.starts_with("https://") || target.starts_with("http://"))
-                        && url::Url::parse(&url).is_ok()))
-                    || url.contains('\\')
-                {
+            Action::Redirect {
+                origin,
+                target,
+                status,
+            } => {
+                let expanded = crate::routes::expand(target, &caps, &path);
+                let Some(url) = redirect_location(origin, &expanded, &suffix) else {
                     return reply(s, 400, &[], "").await;
-                }
+                };
                 return reply(s, *status, &[("location", &url)], "").await;
             }
             Action::Return(status) => return reply(s, *status, r.res_headers, "").await,
@@ -904,6 +920,26 @@ impl ProxyHttp for Gateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn targets_keep_query_and_path_separate() {
+        let query = "?tag=one&tag=two&empty=&q=a%26b?x";
+        assert_eq!(
+            redirect_location("", "/docs", query).unwrap(),
+            format!("/docs{query}")
+        );
+        assert_eq!(
+            redirect_location("https://docs.test", "", query).unwrap(),
+            format!("https://docs.test{query}")
+        );
+        assert_eq!(canon("/file%3F%23").as_deref(), Some("/file%3F%23"));
+        for invalid in [
+            "", "relative", "//other", "/a?b", "/a#b", "/a\\b", "/a b", "/a\nb",
+        ] {
+            assert!(canon(invalid).is_none());
+            assert!(redirect_location("", invalid, query).is_none());
+        }
+    }
 
     #[test]
     fn single_endpoint_needs_no_counter() {

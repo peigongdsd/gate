@@ -189,19 +189,45 @@ c.request("GET", "/hello?q=2")
 r = c.getresponse()
 assert (r.status, r.getheader("Location")) == (307, "https://app.test:9443/hello?q=2")
 c.close()
-# Exercise the same inclusive body limit through TCP and the QUIC bridge.
+# Check query preservation and the inclusive body limit over TCP and the QUIC bridge.
 for flag, version in [("--http1.1", "1.1"), ("--http2", "2"), ("--http3-only", "3")]:
+    query = "?tag=one&tag=two&empty=&q=a%26b%3Fc%23d+e&next=/x?y"
+    curl = ["curl", flag, "--cacert", "/run/fixture/ca.pem", "-sS", "--max-time", "10"]
+    for source, target in [
+        ("/inspect", "/inspect"),
+        ("/strip/inspect", "/inspect"),
+        ("/rewrite/item", "/inspect/item"),
+    ]:
+        reply = subprocess.check_output(
+            curl
+            + [
+                "-w",
+                "\n%{http_version} %{response_code}",
+                "https://app.test:9443" + source + query,
+            ]
+        )
+        body, result = reply.rsplit(b"\n", 1)
+        assert result == f"{version} 200".encode(), (flag, source, result)
+        assert json.loads(body)["path"] == target + query, (flag, source, body)
+    location = subprocess.check_output(
+        curl
+        + [
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_version} %{response_code} %header{location}",
+            "https://app.test:9443/move/item" + query,
+        ],
+        text=True,
+    )
+    expected = f"{version} 302 https://docs.test:8443/guide/item{query}"
+    assert location == expected, (location, expected)
+
     for size in (0, 4095, 4096, 4097):
         data = (bytes(range(256)) * 17)[:size]
         reply = subprocess.check_output(
-            [
-                "curl",
-                flag,
-                "--cacert",
-                "/run/fixture/ca.pem",
-                "-sS",
-                "--max-time",
-                "10",
+            curl
+            + [
                 "--data-binary",
                 "@-",
                 "-w",

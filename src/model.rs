@@ -66,6 +66,7 @@ pub enum Action {
     },
     Return(u16),
     Redirect {
+        origin: Text,
         target: Text,
         status: u16,
     },

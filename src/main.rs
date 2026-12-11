@@ -33,8 +33,12 @@ fn main() -> Result<()> {
                 for r in h.routes.all {
                     let action = match &r.action {
                         Action::Proxy { pool, .. } => format!("proxy {}", SITE.pools[pool.0].name),
-                        Action::Redirect { status, target } => {
-                            format!("redirect {status} {target}")
+                        Action::Redirect {
+                            status,
+                            origin,
+                            target,
+                        } => {
+                            format!("redirect {status} {origin}{target}")
                         }
                         Action::File(file) => format!("file {}", file.root),
                         Action::Return(status) => format!("return {status}"),

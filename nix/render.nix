@@ -3,6 +3,7 @@
   pkgs,
   cfg,
   certs,
+  redirectOrigin,
 }:
 let
   rust = import ./rust.nix { inherit lib; };
@@ -122,8 +123,13 @@ let
     else if r.returnStatus != null then
       "Action::Return(${toString r.returnStatus})"
     else if r.redirect != null then
+      let
+        # Only the path is a template. Keep the configured authority out of expansion.
+        origin = redirectOrigin r.redirect.target;
+      in
       struct "Action::Redirect" {
-        target = quote r.redirect.target;
+        origin = quote origin;
+        target = quote (lib.removePrefix origin r.redirect.target);
         status = toString r.redirect.status;
       }
     else

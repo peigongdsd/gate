@@ -2,6 +2,37 @@
 
 Start with the [complete NixOS example](../README.md#example). The snippets below extend an existing HTTPS host.
 
+## Rewrites, redirects and query strings
+
+Gate matches the normalized path. It keeps the request query separate and
+appends it once after prefix stripping, rewriting or redirecting. Repeated
+keys, empty values, order and percent encoding are preserved.
+
+```nix
+services.gate.virtualHosts."app.example.net".patterns = [
+  {
+    regex = "^/old/([a-z]+)$";
+    redirect.target = "https://docs.example.net/guide/$1";
+  }
+  {
+    regex = "^/v1/([a-z]+)$";
+    proxyTo = "dashboard";
+    rewritePath = "/api/$1";
+  }
+];
+```
+
+For example, `/v1/items?tag=a&tag=b` reaches the upstream as
+`/api/items?tag=a&tag=b`. A redirect to another origin also carries
+the original query. Choose a destination trusted to receive those values.
+
+When upgrading, remove any literal query or fragment from `rewritePath`
+and `redirect.target`. Gate rejects such declarations during Nix evaluation.
+If an application needs to add or replace query parameters, handle that in
+the application. A redirect can use a fixed HTTP(S) origin followed by
+`{path}`, which already includes the leading slash. Placeholders and regex
+captures apply only to the path. An invalid expanded path returns HTTP 400.
+
 ## Browser access
 
 ```nix
@@ -58,4 +89,14 @@ The [design specification](../DESIGN.md) covers compilation, routing, authentica
 
 Publish a new system generation for routing or authorization changes. Use a certificate reload for renewal. On first boot a TLS host becomes available once its certificate validates. A failed renewal retains the last verified pair until expiry. HTTP is available independently of certificate issuance. A service restart interrupts connections and persistent native sessions remain available for subsequent requests.
 
-The renderer test compiles a synthetic site and checks the values Rust receives. The service test exercises route precedence and the compiled module with a real upstream. The login test runs a local OpenID Provider and Chromium, then exercises restart, policy enforcement, OAuth2 Proxy compatibility, signed ranges, WebSocket, streaming and HTTP/3 uploads. The DNS test uses the Pebble ACME CA, a DNS challenge server and the NixOS ACME unit to renew a wildcard certificate while a TCP client keeps its connection.
+## Security checks and deployment responsibilities
+
+The [test suite](../CONTRIBUTING.md) checks these controls in disposable configurations. Review the corresponding deployment settings when changing a host.
+
+| Area | Automated check | Deployment responsibility |
+| --- | --- | --- |
+| Process privileges | The renderer checks the dedicated user and group, restrictive umask, protected filesystem and home directories, private temporary storage and no new privileges. The high-port fixture requests no capabilities. | Review local service overrides and supplementary groups. Gate requests `CAP_NET_BIND_SERVICE` for low ports. |
+| Credentials and sessions | The renderer checks systemd credential delivery and rejects a signing key path inside the Nix store. The login VM checks ownership and mode `0700` on the runtime and state directories. | Keep key material outside the flake and restrict access to the credential sources and state backups. |
+| Request targets | Tests compare the upstream request target and redirect location across HTTP/1.1, HTTP/2 and HTTP/3. | Review the configured redirect destinations and the query data they will receive. |
+| Identity | The login VM exercises group restrictions, concurrent sessions, logout, restart and forward authentication. | Check provider claims and restrict direct access to applications that trust identity headers. |
+| TLS | The VMs check upstream certificate validation and DNS-01 renewal with an open connection, including retention of the last verified certificate after an invalid replacement. | Verify real certificate names, trust roots, renewal hooks and file permissions. |
