@@ -1,7 +1,7 @@
 // The generated site owns the indexes. Only parsed values such as HTTP
 // headers, regexes and IP networks need runtime storage.
 use crate::{
-    index::{Hit, RouteId, Routes},
+    index::RouteId,
     model::{Action, AuthBackend, Host, HostId, Listener, Provider, Route, RouteMatch, Site, Text},
 };
 use anyhow::{ensure, Context, Result};
@@ -12,15 +12,16 @@ use std::net::IpAddr;
 type Selector = fn(&[u8]) -> Option<RouteId>;
 include!(concat!(env!("OUT_DIR"), "/selectors.rs"));
 
-pub fn backend(i: usize) -> &'static str {
-    let h = &crate::site::SITE.hosts[i];
-    match SELECTORS[i] {
-        None if h.routes.all.iter().any(|r| r.matcher == RouteMatch::Regex) => "ordered",
-        None => "radix",
-        Some(_) if h.table_prefixes.contains(&"/") => "table",
-        Some(_) if h.table_prefixes.is_empty() => "native",
-        Some(_) => "hybrid",
+/// Describe how a host's selector was compiled: `native`, or `table` with
+/// the subtrees that continue in a transition table.
+pub fn backend(i: usize) -> String {
+    let mut prefixes = crate::site::SITE.hosts[i].table_prefixes.to_vec();
+    if prefixes.is_empty() {
+        return "native".to_owned();
     }
+    prefixes.sort_unstable();
+    prefixes.dedup();
+    format!("table {}", prefixes.join(" "))
 }
 
 #[derive(Clone)]
@@ -141,24 +142,19 @@ fn validate_headers(r: &Route) -> Result<()> {
     Ok(())
 }
 
-struct Pattern {
-    regex: Regex,
-    id: RouteId,
-    expand: bool,
-}
-
 pub struct RouteTable {
     pub login_provider: Option<&'static Provider>,
-    routes: &'static Routes,
-    patterns: Vec<Pattern>,
-    selector: Option<Selector>,
+    // Indexed by route ID. Present only for regex routes whose action
+    // templates expand captures.
+    captures: Box<[Option<Regex>]>,
+    selector: Selector,
 }
 
 impl RouteTable {
-    fn new(site: &'static Site, host: &'static Host, selector: Option<Selector>) -> Result<Self> {
-        let mut patterns = Vec::new();
+    fn new(site: &'static Site, host: &'static Host, selector: Selector) -> Result<Self> {
+        let mut captures = Vec::with_capacity(host.routes.all.len());
         let mut login_provider = None;
-        for (i, route) in host.routes.all.iter().enumerate() {
+        for route in host.routes.all {
             validate_headers(route).with_context(|| format!("headers for {}", route.path))?;
             if let Action::Redirect { origin, .. } = route.action {
                 if !origin.is_empty() {
@@ -180,18 +176,17 @@ impl RouteTable {
                     login_provider = Some(&site.providers[provider.0]);
                 }
             }
-            if route.matcher == RouteMatch::Regex {
-                patterns.push(Pattern {
-                    regex: Regex::new(route.path)?,
-                    id: RouteId(i.try_into()?),
-                    expand: uses_captures(route),
-                });
-            }
+            captures.push(if route.matcher == RouteMatch::Regex {
+                // Compile every pattern so the runtime regex engine accepts it.
+                let regex = Regex::new(route.path)?;
+                uses_captures(route).then_some(regex)
+            } else {
+                None
+            });
         }
         Ok(Self {
             login_provider,
-            routes: &host.routes,
-            patterns,
+            captures: captures.into_boxed_slice(),
             selector,
         })
     }
@@ -199,44 +194,19 @@ impl RouteTable {
     pub fn select<'p>(&self, path: &'p str) -> Result<Option<(RouteId, Option<Captures<'p>>)>> {
         // canon() percent-encodes every non-ASCII byte before routing.
         ensure!(path.is_ascii(), "non-ASCII path after canonicalization");
-        let Some(select) = self.selector else {
-            return Ok(self.ordered(path));
-        };
-        let Some(id) = select(path.as_bytes()) else {
+        let Some(id) = (self.selector)(path.as_bytes()) else {
             return Ok(None);
         };
-        // The static index verifies that regexes form a contiguous suffix.
         // Capture only for a template that uses the winner's full-path match.
-        let offset = self.routes.all.len() - self.patterns.len();
-        let captures = match (id.0 as usize).checked_sub(offset) {
-            Some(i) if self.patterns[i].expand => Some(
-                self.patterns[i]
-                    .regex
+        let captures = match &self.captures[id.0 as usize] {
+            Some(regex) => Some(
+                regex
                     .captures(path)
                     .context("compiled selector disagrees with capture matcher")?,
             ),
-            _ => None,
+            None => None,
         };
         Ok(Some((id, captures)))
-    }
-
-    fn ordered<'p>(&self, path: &'p str) -> Option<(RouteId, Option<Captures<'p>>)> {
-        // One walk returns an exact winner or the best prefix fallback.
-        // Ordered regexes can override a prefix, but never an exact match.
-        let fallback = match self.routes.lookup(path) {
-            Hit::Exact(id) => return Some((id, None)),
-            Hit::Prefix(id) => Some((id, None)),
-            Hit::Miss => None,
-        };
-        for pattern in &self.patterns {
-            let r = self.routes.route(pattern.id);
-            if !r.excluded(path) {
-                if let Some(caps) = pattern.regex.captures(path) {
-                    return Some((pattern.id, Some(caps)));
-                }
-            }
-        }
-        fallback
     }
 }
 
@@ -250,6 +220,55 @@ fn uses_captures(route: &Route) -> bool {
     }
 }
 
+// Percent-encode non-ASCII bytes, as canon() does for request paths.
+#[cfg(test)]
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii() {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+// A deliberately simple linear oracle for Gate's selection rule. It shares
+// nothing with the route compiler: an exact location wins, then the first
+// matching pattern in declaration order, then the longest segment prefix.
+// Rules whose excludePrefix matches the path are skipped.
+#[cfg(test)]
+fn reference(host: &Host, path: &str) -> Option<RouteId> {
+    let mut prefix: Option<(usize, usize)> = None;
+    let mut pattern = None;
+    for (i, r) in host.routes.all.iter().enumerate() {
+        if r.exclude.iter().any(|s| path.starts_with(&encode(s))) {
+            continue;
+        }
+        let literal = encode(r.path);
+        match r.matcher {
+            RouteMatch::Exact if path == literal => return Some(RouteId(i as u32)),
+            RouteMatch::Regex
+                if pattern.is_none() && Regex::new(r.path).unwrap().is_match(path) =>
+            {
+                pattern = Some(i)
+            }
+            RouteMatch::Prefix
+                if path.strip_prefix(&*literal).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with('/') || literal.ends_with('/')
+                }) && prefix.is_none_or(|(n, _)| n < literal.len()) =>
+            {
+                prefix = Some((literal.len(), i))
+            }
+            _ => (),
+        }
+    }
+    pattern
+        .or(prefix.map(|(_, i)| i))
+        .map(|i| RouteId(i as u32))
+}
+
 // Configured Nix packages run this Cargo test in their build sandbox. It only
 // examines compiled data, so deployment certificates and secrets can stay offline.
 #[cfg(test)]
@@ -261,24 +280,27 @@ fn configured_routing_tables_compile() -> Result<()> {
     }
     let routing = Routing::new()?;
     for (host, table) in site.hosts.iter().zip(&routing.hosts) {
-        if table.selector.is_none() {
-            continue;
-        }
         let literals = host
             .routes
             .all
             .iter()
             .filter(|r| r.matcher != RouteMatch::Regex)
             .map(|r| r.path);
+        let excluded = host
+            .routes
+            .all
+            .iter()
+            .flat_map(|r| r.exclude.iter().copied());
         for prefix in literals
+            .chain(excluded)
             .chain(host.table_prefixes.iter().copied())
             .chain(["/"])
         {
-            for suffix in ["", "/", "i", "/item", "%C3%A9"] {
-                let path = format!("{prefix}{suffix}");
+            for suffix in ["", "/", "i", "/item", "-x", "%C3%A9"] {
+                let path = format!("{}{suffix}", encode(prefix));
                 assert_eq!(
                     table.select(&path)?.map(|(id, _)| id),
-                    table.ordered(&path).map(|(id, _)| id),
+                    reference(host, &path),
                     "host {} path {path:?}",
                     host.name
                 );

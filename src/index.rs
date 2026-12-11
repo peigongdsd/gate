@@ -198,7 +198,7 @@ impl Routes {
     // Only called on canonical paths. A surviving prefix is provisional
     // until the caller has checked the host's ordered regexes.
     pub fn lookup(&self, path: &str) -> Hit {
-        let allowed = |id| !self.route(id).excluded(path);
+        let allowed = |id| !self.route(id).exclude.iter().any(|s| path.starts_with(s));
         let Some(mut node) = self.nodes.first() else {
             return Hit::Miss;
         };
@@ -267,7 +267,7 @@ mod tests {
         let mut best = Hit::Miss;
         let mut longest = 0;
         for (i, r) in routes.iter().enumerate() {
-            if r.excluded(path) {
+            if r.exclude.iter().any(|s| path.starts_with(s)) {
                 continue;
             }
             let id = RouteId(i as u32);

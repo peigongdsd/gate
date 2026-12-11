@@ -40,6 +40,10 @@
           pkgs = nixpkgs.legacyPackages.${system};
           module = self.nixosModules.gate;
         };
+        build-failure = import ./tests/build-failure.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          module = self.nixosModules.gate;
+        };
         login = import ./tests/login.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           module = self.nixosModules.gate;

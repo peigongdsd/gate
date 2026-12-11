@@ -9,7 +9,7 @@ mod model;
 #[path = "src/site.rs"]
 mod site;
 
-use gate_codegen::{Error, Kind, Rule};
+use gate_codegen::{Kind, Rule};
 use model::RouteMatch;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
@@ -35,10 +35,8 @@ fn main() {
             })
             .collect();
         let prefixes = host.table_prefixes;
-        if prefixes.is_empty() && !rules.iter().any(|r| r.kind == Kind::Regex) {
-            selectors.push("None".to_owned());
-            continue;
-        }
+        // Every host gets a compiled selector. There is no runtime fallback:
+        // a host that can't compile fails the build with an explanation.
         match gate_codegen::compile(&rules, prefixes) {
             Ok(body) => {
                 writeln!(
@@ -46,18 +44,7 @@ fn main() {
                     "#[allow(unused_mut)]\nfn host_{i}(path: &[u8]) -> Option<RouteId> {{\n{body}}}"
                 )
                 .unwrap();
-                selectors.push(format!("Some(host_{i})"));
-            }
-            Err(
-                e @ (Error::Unsupported { .. }
-                | Error::Automaton { .. }
-                | Error::NativeTooLarge { .. }),
-            ) if prefixes.is_empty() => {
-                println!(
-                    "cargo:warning=Gate host {} uses the original selector: {e}",
-                    host.name
-                );
-                selectors.push("None".to_owned());
+                selectors.push(format!("host_{i}"));
             }
             Err(e) => {
                 eprintln!("{}", gate_codegen::explain(host.name, &rules, prefixes, &e));
@@ -67,7 +54,7 @@ fn main() {
     }
     writeln!(
         source,
-        "static SELECTORS: [Option<Selector>; crate::site::SITE.hosts.len()] = [{}];",
+        "static SELECTORS: [Selector; crate::site::SITE.hosts.len()] = [{}];",
         selectors.join(", ")
     )
     .unwrap();

@@ -103,12 +103,6 @@ pub struct Route {
     pub policy: Option<PolicyId>,
     pub api: bool,
 }
-impl Route {
-    pub fn excluded(&self, path: &str) -> bool {
-        self.exclude.iter().any(|s| path.starts_with(s))
-    }
-}
-
 impl Host {
     pub fn callback(&self, path: &str) -> Option<ProviderId> {
         let i = self
