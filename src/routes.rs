@@ -9,6 +9,12 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use x509_parser::prelude::{FromDer, X509Certificate};
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignedLinkError {
+    Invalid,
+    Expired,
+}
+
 pub struct Rules {
     pub hostname: http::HeaderValue,
     pub external: HashMap<Text, (reqwest::Client, url::Url)>,
@@ -34,15 +40,15 @@ impl Rules {
                     .redirect(reqwest::redirect::Policy::none())
                     .no_proxy()
                     .timeout(std::time::Duration::from_secs(5));
-                if !socket.is_empty() {
+                if let Some(socket) = socket {
                     c = c.unix_socket(socket);
                 }
                 v.external.insert(p.name, (c.build()?, url));
             }
         }
         for pool in SITE.pools {
-            if !pool.ca.is_empty() {
-                let certs = crate::tls::read_chain(pool.ca)?
+            if let Some(ca) = pool.ca {
+                let certs = crate::tls::read_chain(ca)?
                     .into_iter()
                     .map(|cert| {
                         WrappedX509::try_new(cert.to_vec(), |der| {
@@ -57,45 +63,42 @@ impl Rules {
         }
         for h in SITE.hosts {
             for r in h.routes {
-                if !r.signed.is_empty() && !v.secrets.contains_key(r.signed) {
+                if let Some(name) = r.signed.filter(|name| !v.secrets.contains_key(name)) {
                     let dir = std::env::var_os("CREDENTIALS_DIRECTORY")
                         .context("missing signing credential")?;
-                    let secret = std::fs::read_to_string(
-                        PathBuf::from(dir).join(format!("signed-{}", r.signed)),
-                    )?;
+                    let secret =
+                        std::fs::read_to_string(PathBuf::from(dir).join(format!("signed-{name}")))?;
                     let key = if r.nginx_key {
                         nginx_key(&secret)?
                     } else {
                         secret.trim_end()
                     };
                     ensure!(!key.is_empty(), "empty signing credential");
-                    v.secrets.insert(r.signed, key.as_bytes().to_vec());
+                    v.secrets.insert(name, key.as_bytes().to_vec());
                 }
             }
         }
         Ok(Arc::new(v))
     }
-    pub fn signed(&self, r: &Route, path: &str, query: &str) -> u16 {
-        if r.signed.is_empty() {
-            return 200;
-        }
+    pub fn signed(&self, r: &Route, path: &str, query: &str) -> Result<(), SignedLinkError> {
+        let Some(name) = r.signed else { return Ok(()) };
         let Some(exp) = crate::proxy::param(query, "expires") else {
-            return 403;
+            return Err(SignedLinkError::Invalid);
         };
         let Ok(until) = exp.parse::<u64>() else {
-            return 403;
+            return Err(SignedLinkError::Invalid);
         };
         let Some(sig) =
             crate::proxy::param(query, "md5").and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
         else {
-            return 403;
+            return Err(SignedLinkError::Invalid);
         };
         let mut digest = Md5::new();
         digest.update(exp.as_bytes());
         digest.update(percent_encoding::percent_decode_str(path).collect::<Vec<_>>());
-        digest.update(&self.secrets[r.signed]);
+        digest.update(&self.secrets[name]);
         if !bool::from(digest.finalize().as_slice().ct_eq(&sig)) {
-            return 403;
+            return Err(SignedLinkError::Invalid);
         }
         if until
             < std::time::SystemTime::now()
@@ -103,9 +106,9 @@ impl Rules {
                 .unwrap_or_default()
                 .as_secs()
         {
-            410
+            Err(SignedLinkError::Expired)
         } else {
-            200
+            Ok(())
         }
     }
 }
@@ -219,8 +222,8 @@ pub async fn file(
             format!("bytes {start}-{}/{len}", start + count - 1),
         )?;
     }
-    if !file.download_name.is_empty() {
-        let arg = crate::proxy::param(s.req_header().uri.query().unwrap_or(""), file.download_name);
+    if let Some(name) = file.download_name {
+        let arg = crate::proxy::param(s.req_header().uri.query().unwrap_or(""), name);
         let filename = arg
             .as_deref()
             .unwrap_or("")

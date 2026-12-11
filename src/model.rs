@@ -39,7 +39,7 @@ pub struct Listener {
 pub struct Certificate {
     pub chain: Text,
     pub key: Text,
-    pub roots: Text,
+    pub roots: Option<Text>,
 }
 #[derive(Debug)]
 pub struct Host {
@@ -65,15 +65,63 @@ pub enum RouteMatch {
 pub struct FileAction {
     pub root: Text,
     pub relative: Text,
-    pub download_name: Text,
+    pub download_name: Option<Text>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginPolicy {
+    Default,
+    SameOrigin,
+    SameOriginOrAbsent,
+}
+#[derive(Debug, Clone, Copy)]
+pub enum SigningAlgorithm {
+    RS256,
+    ES256,
+}
+impl SigningAlgorithm {
+    // Part of the persisted session binding. Keep independent of Rust debug output.
+    pub fn name(self) -> Text {
+        match self {
+            Self::RS256 => "RS256",
+            Self::ES256 => "ES256",
+        }
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub struct SharedCallback {
+    pub origin: Text,
+    pub path: Text,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ProxyPath {
+    Preserve,
+    Strip(usize),
+    Rewrite(Text),
+}
+impl ProxyPath {
+    // The DFA has matched the whole literal. Each non-ASCII byte occupies
+    // three bytes in the canonical path. Evaluate this in the static site.
+    pub const fn strip(prefix: Text) -> Self {
+        let bytes = prefix.as_bytes();
+        let mut len = bytes.len();
+        let mut i = 0;
+        while i < bytes.len() {
+            if !bytes[i].is_ascii() {
+                len += 2;
+            }
+            i += 1;
+        }
+        Self::Strip(len)
+    }
 }
 
 #[derive(Debug)]
 pub enum Action {
     Proxy {
         pool: PoolId,
-        strip: bool,
-        rewrite: Text,
+        path: ProxyPath,
     },
     Return(u16),
     Redirect {
@@ -88,17 +136,17 @@ pub enum Action {
 pub struct Route {
     pub matcher: RouteMatch,
     pub action: Action,
-    pub signed: Text,
+    pub signed: Option<Text>,
     pub nginx_key: bool,
     pub pass_authorization: bool,
     pub drop_headers: &'static [Text],
-    pub origin_up: Text,
+    pub origin_up: Option<Text>,
     pub networks: &'static [NetworkId],
     pub exclude: &'static [Text],
     pub req_headers: &'static [(Text, Text)],
     pub res_headers: &'static [(Text, Text)],
     pub cross: bool,
-    pub origin_policy: Text,
+    pub origin_policy: OriginPolicy,
     pub max_body: u64,
     pub strict_cookies: bool,
     pub path: Text,
@@ -128,9 +176,9 @@ pub enum Endpoint {
 pub struct Pool {
     pub name: Text,
     pub endpoints: &'static [Endpoint],
-    pub sni: Text,
-    pub ca: Text,
-    pub authority: Text,
+    pub sni: Option<Text>,
+    pub ca: Option<Text>,
+    pub authority: Option<Text>,
     pub connect: u64,
     pub idle: u64,
     pub ws_idle: u64,
@@ -143,16 +191,15 @@ pub struct Provider {
     pub credential: Text,
     pub scopes: &'static [Text],
     pub groups_claim: Text,
-    pub signing_algorithm: Text,
-    pub callback_origin: Text,
-    pub callback_path: Text,
+    pub signing_algorithm: SigningAlgorithm,
+    pub callback: Option<SharedCallback>,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum AuthBackend {
     Oidc(ProviderId),
     Forward {
         check: Text,
-        socket: Text,
+        socket: Option<Text>,
         login: Text,
     },
 }

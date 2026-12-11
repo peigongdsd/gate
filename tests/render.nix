@@ -19,6 +19,8 @@ let
       relative = literal;
     };
     locations."/proxy" = {
+      stripPrefix = true;
+      originPolicy = "same-origin";
       proxyTo = ''pool "A"'';
       clientNetworks = [ "::1/128" "127.0.0.0/8" ];
     };
@@ -199,6 +201,11 @@ let
         assert_eq!(routes.iter().map(|r| r.path).take(3).collect::<Vec<_>>(), ["/file", "/proxy", "/status"]);
         assert_eq!(host.route(model::RouteId(1)).path, "/proxy");
         assert_eq!(routes[1].matcher, RouteMatch::Prefix);
+        assert_eq!(routes[1].origin_policy, model::OriginPolicy::SameOrigin);
+        assert!(routes[1].signed.is_none() && routes[1].origin_up.is_none());
+        assert!(matches!(routes[1].action, Action::Proxy { path: model::ProxyPath::Strip(6), .. }));
+        assert!(matches!(model::ProxyPath::strip("/café"), model::ProxyPath::Strip(10)));
+        assert_eq!(site.providers[provider.0].callback.unwrap().path, "/login");
         assert!(matches!(routes[2].action, Action::Return(204)));
         assert_eq!(routes[2].matcher, RouteMatch::Exact);
         assert_eq!(routes[3].matcher, RouteMatch::Regex);

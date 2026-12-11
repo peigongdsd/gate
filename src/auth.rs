@@ -40,6 +40,7 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 fn binding(h: &Host, p: &Provider) -> String {
+    let (origin, path) = p.callback.map_or(("", ""), |c| (c.origin, c.path));
     hash(&format!(
         "{}\n{}\n{}\n{}\n{:?}\n{}\n{}{}",
         h.origin,
@@ -47,16 +48,15 @@ fn binding(h: &Host, p: &Provider) -> String {
         p.client,
         p.groups_claim,
         p.scopes,
-        p.signing_algorithm,
-        p.callback_origin,
-        p.callback_path
+        p.signing_algorithm.name(),
+        origin,
+        path
     ))
 }
 fn redirect_uri(h: &Host, p: &Provider) -> Result<RedirectUrl> {
-    Ok(RedirectUrl::new(if p.callback_origin.is_empty() {
-        format!("{}{CALLBACK}", h.origin)
-    } else {
-        format!("{}{}", p.callback_origin, p.callback_path)
+    Ok(RedirectUrl::new(match p.callback {
+        None => format!("{}{CALLBACK}", h.origin),
+        Some(c) => format!("{}{}", c.origin, c.path),
     })?)
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -213,7 +213,7 @@ impl Auth {
         browser: &str,
     ) -> Result<(String, String)> {
         let site = binding(h, p);
-        let shared = !p.callback_origin.is_empty();
+        let shared = p.callback.is_some();
         let browser = browser.to_owned();
         let tx = self
             .storage(move |db| db.consume(&state, &site, &browser, shared))
@@ -240,9 +240,8 @@ impl Auth {
         let verifier = client
             .id_token_verifier()
             .set_allowed_algs([match p.signing_algorithm {
-                "ES256" => CoreJwsSigningAlgorithm::EcdsaP256Sha256,
-                "RS256" => CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-                _ => bail!("unsupported ID token signing algorithm"),
+                SigningAlgorithm::ES256 => CoreJwsSigningAlgorithm::EcdsaP256Sha256,
+                SigningAlgorithm::RS256 => CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
             }]);
         let claims = token.claims(&verifier, &Nonce::new(tx.nonce))?;
         ensure!(

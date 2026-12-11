@@ -216,7 +216,11 @@ fn uses_captures(route: &Route) -> bool {
         Action::Return(_) => false,
         Action::File(file) => file.relative.contains('$'),
         Action::Redirect { target, .. } => target.contains('$'),
-        Action::Proxy { rewrite, .. } => rewrite.contains('$'),
+        Action::Proxy {
+            path: crate::model::ProxyPath::Rewrite(template),
+            ..
+        } => template.contains('$'),
+        Action::Proxy { .. } => false,
     }
 }
 

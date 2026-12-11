@@ -42,12 +42,12 @@ impl Pair {
         let key = PrivateKeyDer::from_pem_file(c.key)?;
         let provider = rustls::crypto::ring::default_provider();
         let mut roots = RootCertStore::empty();
-        if c.roots.is_empty() {
-            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        } else {
-            for cert in read_chain(c.roots)? {
+        if let Some(bundle) = c.roots {
+            for cert in read_chain(bundle)? {
                 roots.add(cert)?;
             }
+        } else {
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         }
         ensure!(!roots.is_empty(), "empty trust store");
         let leaf = ParsedCertificate::try_from(&chain[0])?;
