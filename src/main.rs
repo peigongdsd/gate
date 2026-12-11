@@ -63,6 +63,8 @@ fn main() -> Result<()> {
         !SITE.listeners.is_empty(),
         "build a configured Gate with the NixOS module"
     );
+    // Install before Pingora or any outbound client initializes rustls.
+    tls::install_provider()?;
     let conf = ServerConf {
         max_retries: 4, // total connection attempts across resolved addresses
         threads: std::thread::available_parallelism()?.get().min(16),

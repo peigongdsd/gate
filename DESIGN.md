@@ -126,6 +126,8 @@ TCP certificate selection, request authority and plaintext redirects use the rec
 
 A route has one action. It can proxy to a named pool, serve a confined file, redirect, or send a local status. Routes inherit host access policy and can explicitly override it. Unknown hosts and unmatched paths are rejected. Headers from clients cannot supply a verified user identity or client IP.
 
+Gate installs the AWS-LC rustls provider before starting Pingora or creating outbound clients. This enables hybrid X25519MLKEM768 key exchange with compatible clients and retains classical groups. Some dependencies still compile Ring support. Certificate loading and QUIC use the same process provider.
+
 TCP and QUIC use rustls with the same SNI certificate resolver and the default server session resumption settings. Reload checks the chain against its trust roots, verifies every configured DNS name, and checks that the private key matches. Full handshakes check the current chain's validity interval and present that chain. A resumed connection can continue without receiving a new certificate. To verify a renewal, use a fresh client with no cached TLS session.
 
 A pool with one endpoint selects it directly. For larger pools, workers in each gateway share one atomic round-robin counter per pool. Connection retries keep the selected endpoint and try the next resolved address. Backend connections use a per-pool reuse key, verification name and trust roots. Streaming bodies retain backpressure. HTTP/1.1 upgrades require an enabled WebSocket route. Native access logs identify the configured host, route and response status. They omit bearer credentials, callback query strings and request bodies.

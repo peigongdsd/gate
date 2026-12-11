@@ -11,6 +11,9 @@ pkgs.testers.runNixOSTest {
             owner = edge.succeed(f"stat -c '%a:%U:%G' {directory}").strip()
             assert owner == "700:gate:gate", (directory, owner)
     edge.wait_for_open_port(9443)
+    with subtest("TLS 1.3 hybrid and classical key exchange"):
+        for group in ["X25519MLKEM768", "X25519"]:
+            edge.succeed(f"openssl s_client -connect 127.0.0.1:9443 -servername app.test -verify_hostname app.test -CAfile /run/fixture/ca.pem -verify_return_error -tls1_3 -groups {group} -brief </dev/null")
     edge.wait_for_open_port(9444)
     c = "curl -sS --cacert /run/fixture/ca.pem -c /tmp/jar -b /tmp/jar "
     base = "https://app.test:9443"
@@ -50,6 +53,8 @@ pkgs.testers.runNixOSTest {
     assert identity["subject"] == "verified-operator"
     assert identity["issuer"] == "https://id.test:9445/oauth2/openid/gate"
     assert identity["user"] is None and identity["email"] is None
+    # Finish boot-time network changes before Chromium follows the OIDC redirects.
+    edge.wait_for_unit("multi-user.target")
     # Pin only the test leaf for the browser's local fixture PKI.
     pin = edge.succeed("openssl x509 -in /run/fixture/server.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0").strip()
     page = edge.succeed("chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --disable-background-networking --user-data-dir=/tmp/gate-browser --ignore-certificate-errors-spki-list=" + pin + " --dump-dom " + base + "/ 2>/tmp/browser.log", timeout=90)

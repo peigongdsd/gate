@@ -24,6 +24,18 @@ use std::{
     time::Duration,
 };
 use x509_parser::prelude::{FromDer, X509Certificate};
+
+pub fn install_provider() -> Result<()> {
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("rustls provider already installed"))
+}
+
+pub fn provider() -> Result<&'static Arc<rustls::crypto::CryptoProvider>> {
+    rustls::crypto::CryptoProvider::get_default()
+        .ok_or_else(|| anyhow::anyhow!("rustls provider not initialized"))
+}
+
 struct Pair {
     key: Arc<CertifiedKey>,
     valid_from: i64,
@@ -40,7 +52,7 @@ impl Pair {
     fn load(c: &Certificate, names: impl Iterator<Item = Text>) -> Result<Self> {
         let chain = read_chain(c.chain)?;
         let key = PrivateKeyDer::from_pem_file(c.key)?;
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = provider()?;
         let mut roots = RootCertStore::empty();
         if let Some(bundle) = c.roots {
             for cert in read_chain(bundle)? {
@@ -69,7 +81,7 @@ impl Pair {
             valid_from = valid_from.max(parsed.validity.not_before.timestamp());
             valid_until = valid_until.min(parsed.validity.not_after.timestamp());
         }
-        let key = CertifiedKey::from_der(chain, key, &provider)?;
+        let key = CertifiedKey::from_der(chain, key, provider)?;
         key.keys_match()?;
         Ok(Self {
             key: Arc::new(key),

@@ -21,7 +21,7 @@ pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Vec<quinn::Endpoint>
     if !plan.listener.http3 {
         return Ok(Vec::new());
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = tls::provider()?.clone();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
