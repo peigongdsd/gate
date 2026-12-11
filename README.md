@@ -187,7 +187,9 @@ for shared callback hosts and forward authentication.
 ## Public and Tailscale sites on one port
 
 Gate binds each listener to its own network interface, so a public site and a
-tailnet-only site can both use port 443, each with its own virtual hosts.
+tailnet-only site can both use port 443, each with its own virtual hosts. A
+listener with `transport = "tailscale"` follows the Tailscale interface instead
+of binding IP addresses.
 
 ```nix
 services.tailscale.enable = true;
@@ -215,8 +217,10 @@ services.gate = {
 };
 ```
 
-Gate waits for the Tailscale interface and reopens its sockets if Tailscale
-recreates it, while other sites keep running. This needs Tailscale's kernel
+The Tailscale transport binds TCP and, with HTTP/3, UDP to
+`services.tailscale.interfaceName` (normally `tailscale0`). Gate waits for the
+interface and reopens its sockets if Tailscale recreates it, while other sites
+keep running. This needs Tailscale's kernel
 networking mode and [HTTPS certificates enabled](https://tailscale.com/kb/1153/enabling-https)
 on your tailnet.
 
@@ -235,14 +239,16 @@ to route every request for the machine. Gate goes one step further: instead of
 generating a config file for a general-purpose proxy, it builds the proxy.
 
 ```mermaid
-flowchart LR
-    A["services.gate options"] --> B["Nix module: merge and validate"]
-    B --> C["Typed Rust site tables"]
-    C --> D["Route compiler: one verified DFA per host"]
-    C --> E["Pingora proxy"]
-    D --> E
-    E --> F["gate binary in the NixOS generation"]
-    F --> G["systemd: gate.service"]
+flowchart TD
+    subgraph build ["nixos-rebuild"]
+        A["services.gate"] --> B["Nix validation"]
+        B --> C["Typed site tables"]
+        C --> D["Route compiler"]
+        C --> E["Pingora proxy"]
+        D -->|"one DFA per host"| E
+    end
+    E --> F["gate binary"]
+    F --> G["gate.service"]
 ```
 
 - **Nix evaluation** merges declarations from every module, resolves references
