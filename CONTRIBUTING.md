@@ -57,6 +57,18 @@ guest fails, Gate restarts during measurement, or protocol, request counts,
 statuses or aggregate body sizes differ from expectations. Timing and memory
 values are reported without thresholds.
 
+## GitHub Actions
+
+[Gate CI](.github/workflows/ci.yml) runs the same flake checks and benchmark
+on GitHub pushes and pull requests targeting `main`. It uses an Ubuntu x64
+runner with KVM. The job summary shows median results and memory usage.
+The benchmark step logs the full JSON report.
+
+Only the compiled Rust dependency closure is cached, keyed by its Nix store
+path. Site binaries, VM checks and measurements run fresh. Rerun a successful
+job to compare a warm cache with the first build. Check the **Restore Rust
+dependencies** step to confirm a cache hit.
+
 ## Publishing
 
 [Gitea](https://git.krusllee.com:19443/pllee/gate) is the source of truth.
