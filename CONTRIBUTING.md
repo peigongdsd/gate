@@ -6,6 +6,10 @@ locked workspace requires Rust 1.95 or newer. Before submitting a change run
 `cargo clippy --locked --workspace --all-targets -- -D clippy::all`.
 Both checks are part of `nix flake check`.
 
+After changing module options, regenerate the [options reference](docs/options.md)
+with `nix build .#options && cat result > docs/options.md`.
+The `options` check compares the committed reference with the module output.
+
 Run the same checks as Gitea from the repository root on Linux. Enable Nix
 flakes and make KVM available to the Nix builder and to the user running the
 benchmark.
