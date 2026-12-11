@@ -40,6 +40,7 @@ pkgs.testers.runNixOSTest {
         # Neither /ap nor /ap/... needs a corresponding literal location.
         routing.tablePrefixes = [ "/docs/special" "/ap" "/docs" ];
         locations."/".proxyTo = "app";
+        locations."/café" = { proxyTo = "app"; stripPrefix = true; };
         locations."/api".returnStatus = 410;
         locations."/docs" = { returnStatus = 410; };
         locations."/docs/api" = { returnStatus = 400; };
@@ -109,6 +110,8 @@ pkgs.testers.runNixOSTest {
     edge.wait_for_open_port(8100)
     base = "curl -sS --resolve edge.test:8099:127.0.0.1 http://edge.test:8099"
     assert edge.succeed(base + "/") == "from backend"
+    assert edge.succeed(base + "/caf%C3%A9") == "from backend"
+    assert edge.succeed(base + "/caf%c3%a9/unavailable -o /dev/null -w '%{http_code}'") == "503"
     assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
     assert edge.succeed("curl -s http://127.0.0.1:8099/ -o /dev/null -w '%{http_code}'") == "421"
     for path, expected in [
@@ -150,7 +153,9 @@ pkgs.testers.runNixOSTest {
         edge.succeed("systemctl stop backend")
         edge.wait_for_closed_port(8100)
         assert backend_status("/") == "502"
-        assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
+        assert edge.succeed(base + "/caf%C3%A9") == "from backend"
+    assert edge.succeed(base + "/caf%c3%a9/unavailable -o /dev/null -w '%{http_code}'") == "503"
+    assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
         edge.succeed("systemctl start backend")
         edge.wait_for_open_port(8100)
         assert edge.succeed(base + "/") == "from backend"

@@ -625,7 +625,10 @@ impl ProxyHttp for Gateway {
         };
         let mut forward = path.as_str();
         if strip && r.path != "/" {
-            forward = forward.strip_prefix(r.path).unwrap_or(forward);
+            // The DFA matches the percent-encoded spelling of literal paths.
+            let prefix: std::borrow::Cow<'_, str> =
+                percent_encoding::utf8_percent_encode(r.path, percent_encoding::CONTROLS).into();
+            forward = forward.strip_prefix(prefix.as_ref()).unwrap_or(forward);
             if forward.is_empty() {
                 forward = "/"
             }
