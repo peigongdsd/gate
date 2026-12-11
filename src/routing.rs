@@ -1,8 +1,7 @@
 // The generated site owns the indexes. Only parsed values such as HTTP
 // headers, regexes and IP networks need runtime storage.
-use crate::{
-    index::RouteId,
-    model::{Action, AuthBackend, Host, HostId, Listener, Provider, Route, RouteMatch, Site, Text},
+use crate::model::{
+    Action, AuthBackend, Host, HostId, Listener, Provider, Route, RouteId, RouteMatch, Site, Text,
 };
 use anyhow::{ensure, Context, Result};
 use http::HeaderValue;
@@ -152,9 +151,9 @@ pub struct RouteTable {
 
 impl RouteTable {
     fn new(site: &'static Site, host: &'static Host, selector: Selector) -> Result<Self> {
-        let mut captures = Vec::with_capacity(host.routes.all.len());
+        let mut captures = Vec::with_capacity(host.routes.len());
         let mut login_provider = None;
-        for route in host.routes.all {
+        for route in host.routes {
             validate_headers(route).with_context(|| format!("headers for {}", route.path))?;
             if let Action::Redirect { origin, .. } = route.action {
                 if !origin.is_empty() {
@@ -242,7 +241,7 @@ fn encode(s: &str) -> String {
 fn reference(host: &Host, path: &str) -> Option<RouteId> {
     let mut prefix: Option<(usize, usize)> = None;
     let mut pattern = None;
-    for (i, r) in host.routes.all.iter().enumerate() {
+    for (i, r) in host.routes.iter().enumerate() {
         if r.exclude.iter().any(|s| path.starts_with(&encode(s))) {
             continue;
         }
@@ -282,15 +281,10 @@ fn configured_routing_tables_compile() -> Result<()> {
     for (host, table) in site.hosts.iter().zip(&routing.hosts) {
         let literals = host
             .routes
-            .all
             .iter()
             .filter(|r| r.matcher != RouteMatch::Regex)
             .map(|r| r.path);
-        let excluded = host
-            .routes
-            .all
-            .iter()
-            .flat_map(|r| r.exclude.iter().copied());
+        let excluded = host.routes.iter().flat_map(|r| r.exclude.iter().copied());
         for prefix in literals
             .chain(excluded)
             .chain(host.table_prefixes.iter().copied())

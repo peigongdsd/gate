@@ -174,8 +174,6 @@ let
     #[allow(dead_code)]
     #[path = "${../src/model.rs}"]
     mod model;
-    #[path = "${../src/index.rs}"]
-    mod index;
     #[path = "${generated}"]
     mod site;
     use model::{Action, AuthBackend, RouteMatch};
@@ -183,7 +181,7 @@ let
         let site = &site::SITE;
         let host = &site.hosts[0];
         assert_eq!(host.table_prefixes, ["/ap", "/a/b", "/café"]);
-        let routes = host.routes.all;
+        let routes = host.routes;
         let names = site.listeners[0].names;
         assert_eq!(names.iter().map(|p| p.0).collect::<Vec<_>>(), ["alias.test", "render.test", "z.test"]);
         assert!(names.iter().all(|(_, id)| site.hosts[id.0].name == host.name));
@@ -198,10 +196,8 @@ let
         assert_eq!(site.networks[routes[1].networks[1].0], "127.0.0.0/8");
         assert_eq!(site.policies[routes[1].policy.unwrap().0].name, "native");
         assert!(routes[2].policy.is_none());
-        let index::Hit::Prefix(id) = host.routes.lookup("/proxy/a") else { panic!("prefix") };
-        assert_eq!(host.routes.route(id).path, "/proxy");
-        assert!(matches!(host.routes.lookup("/status"), index::Hit::Exact(_)));
-        assert_eq!(host.routes.lookup("/status/x"), index::Hit::Miss);
+        assert_eq!(routes.iter().map(|r| r.path).take(3).collect::<Vec<_>>(), ["/file", "/proxy", "/status"]);
+        assert_eq!(host.route(model::RouteId(1)).path, "/proxy");
         assert_eq!(routes[1].matcher, RouteMatch::Prefix);
         assert!(matches!(routes[2].action, Action::Return(204)));
         assert_eq!(routes[2].matcher, RouteMatch::Exact);

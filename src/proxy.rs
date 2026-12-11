@@ -1,6 +1,5 @@
 use crate::{
     auth::{self, Auth, Identity},
-    index::RouteId,
     model::*,
     routing::ListenerHosts,
     site::SITE,
@@ -78,7 +77,7 @@ pub struct Context {
 }
 impl Context {
     fn route(&self) -> Option<&'static Route> {
-        Some(SITE.hosts[self.host?.0].routes.route(self.route?))
+        Some(SITE.hosts[self.host?.0].route(self.route?))
     }
 }
 
@@ -430,7 +429,7 @@ impl ProxyHttp for Gateway {
             return reply(s, 404, &[], "").await;
         };
         ctx.route = Some(route);
-        let r = h.routes.route(route);
+        let r = h.route(route);
         let peer = if self.bridge {
             headers
                 .get("x-gate-peer")

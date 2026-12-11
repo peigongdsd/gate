@@ -3,6 +3,9 @@ pub type Text = &'static str;
 
 // Positions in the corresponding Site slices. Names remain available for
 // diagnostics, but the proxy never has to resolve a configuration reference.
+/// A route's position in its host's `routes`. Compiled selectors return it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteId(pub u32);
 #[derive(Debug, Clone, Copy)]
 pub struct HostId(pub usize);
 #[derive(Debug, Clone, Copy)]
@@ -47,7 +50,7 @@ pub struct Host {
     pub redirect_http: bool,
     pub redirect_unsafe: bool,
     pub redirect_status: u16,
-    pub routes: crate::index::Routes,
+    pub routes: &'static [Route],
     pub table_prefixes: &'static [Text],
     pub callbacks: &'static [(Text, ProviderId)],
 }
@@ -104,6 +107,9 @@ pub struct Route {
     pub api: bool,
 }
 impl Host {
+    pub fn route(&self, id: RouteId) -> &Route {
+        &self.routes[id.0 as usize]
+    }
     pub fn callback(&self, path: &str) -> Option<ProviderId> {
         let i = self
             .callbacks

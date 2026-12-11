@@ -1,8 +1,5 @@
 //! Compile the exact site that the target binary will use. A build dependency
 //! keeps the compiler on the build host even for cross-compilation.
-#[allow(dead_code, unused_imports, unused_macros)]
-#[path = "src/index.rs"]
-mod index;
 #[allow(dead_code)]
 #[path = "src/model.rs"]
 mod model;
@@ -14,7 +11,7 @@ use model::RouteMatch;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
-    for file in ["src/index.rs", "src/model.rs", "src/site.rs"] {
+    for file in ["src/model.rs", "src/site.rs"] {
         println!("cargo:rerun-if-changed={file}");
     }
     let mut source = String::new();
@@ -22,7 +19,6 @@ fn main() {
     for (i, host) in site::SITE.hosts.iter().enumerate() {
         let rules: Vec<_> = host
             .routes
-            .all
             .iter()
             .map(|r| Rule {
                 kind: match r.matcher {
