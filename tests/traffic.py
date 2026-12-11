@@ -98,16 +98,16 @@ for pool in ["trusted", "wrong-name", "wrong-ca"]:
     c.close()
 
 expires = str(int(time.time()) + 120)
-sig = (
-    base64.urlsafe_b64encode(
-        hashlib.md5(
-            (expires + "/files/sample.txt" + "fixture-signing-key").encode()
-        ).digest()
-    )
-    .decode()
-    .rstrip("=")
-)
-sample = f"/files/sample.txt?filename=report.pdf&expires={expires}&md5={sig}"
+
+
+def signed_file(name):
+    path = f"/files/{name}"
+    digest = hashlib.md5((expires + path + "fixture-signing-key").encode()).digest()
+    sig = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    return f"{path}?filename=report.pdf&expires={expires}&md5={sig}"
+
+
+sample = signed_file("sample.txt")
 c, r = get(sample, {"Range": "bytes=2-5"})
 assert (r.status, r.read()) == (206, b"cdef")
 assert r.getheader("Content-Disposition") == "attachment; filename*=UTF-8''report%2Epdf"
@@ -119,6 +119,7 @@ for interval, expected, body, content_range in [
     ("-3", 206, b"hij", "bytes 7-9/10"),
     ("7-", 206, b"hij", "bytes 7-9/10"),
     ("8-99", 206, b"ij", "bytes 8-9/10"),
+    ("0-1,5-6", 200, b"abcdefghij", None),
     ("10-", 416, b"", "bytes */10"),
     ("5-3", 416, b"", "bytes */10"),
 ]:
@@ -135,12 +136,22 @@ c.close()
 with closing(
     http.client.HTTPSConnection("app.test", 9443, context=ctx, timeout=5)
 ) as c:
-    c.request("HEAD", sample)
+    c.request("HEAD", sample, headers={"Range": "bytes=2-5"})
     r = c.getresponse()
     assert (r.status, r.getheader("Content-Length"), r.read()) == (200, "10", b"")
     c.request("GET", sample)
     r = c.getresponse()
     assert (r.status, r.read()) == (200, b"abcdefghij")
+
+with open("/run/fixture/large.bin", "rb") as fixture:
+    payload = fixture.read()
+for headers, status, expected in [
+    ({}, 200, payload),
+    ({"Range": "bytes=177-139999"}, 206, payload[177:140000]),
+]:
+    c, r = get(signed_file("large.bin"), headers)
+    assert r.status == status and r.read() == expected
+    c.close()
 
 c, r = get("/files/sample.txt")
 assert r.status == 403

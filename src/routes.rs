@@ -19,6 +19,7 @@ pub struct Rules {
     pub hostname: http::HeaderValue,
     pub external: HashMap<Text, (reqwest::Client, url::Url)>,
     pub routing: Routing,
+    roots: HashMap<Text, tokio::sync::OnceCell<Arc<std::fs::File>>>,
     secrets: HashMap<Text, Vec<u8>>,
     pub cas: HashMap<Text, Arc<[WrappedX509]>>,
 }
@@ -29,6 +30,7 @@ impl Rules {
             hostname: http::HeaderValue::from_str(hostname.trim())?,
             external: Default::default(),
             routing: Routing::new()?,
+            roots: Default::default(),
             secrets: Default::default(),
             cas: Default::default(),
         };
@@ -63,6 +65,9 @@ impl Rules {
         }
         for h in SITE.hosts {
             for r in h.routes {
+                if let Action::File(file) = &r.action {
+                    v.roots.entry(file.root).or_default();
+                }
                 if let Some(name) = r.signed.filter(|name| !v.secrets.contains_key(name)) {
                     let dir = std::env::var_os("CREDENTIALS_DIRECTORY")
                         .context("missing signing credential")?;
@@ -121,45 +126,72 @@ pub fn expand(template: &str, caps: &Option<Captures<'_>>, path: &str) -> String
     }
     result.replace("{path}", path)
 }
-pub async fn file(
-    s: &mut Session,
-    file: &FileAction,
-    response_headers: &[(Text, Text)],
-    relative: String,
-) -> pingora::Result<bool> {
-    if !matches!(s.req_header().method.as_str(), "HEAD" | "GET") {
-        return crate::proxy::reply(s, 405, &[("allow", "GET, HEAD")], "").await;
-    }
-    let name = percent_encoding::percent_decode_str(relative.trim_start_matches('/')).decode_utf8();
-    let Ok(name) = name else {
-        return crate::proxy::reply(s, 400, &[], "").await;
-    };
-    let name = name.into_owned();
-    let root = file.root;
-    let mime = mime_guess::from_path(&name)
-        .first_or_octet_stream()
-        .to_string();
-    let open = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-        use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
-        let dir = std::fs::File::open(root)?;
-        let fd = openat2(
-            &dir,
-            name,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-        )?;
-        let f = std::fs::File::from(fd);
-        let meta = f.metadata()?;
-        if !meta.is_file() {
-            return Err(std::io::ErrorKind::NotFound.into());
+impl Rules {
+    pub async fn file(
+        &self,
+        s: &mut Session,
+        file: &FileAction,
+        response_headers: &[(Text, Text)],
+        relative: String,
+    ) -> pingora::Result<bool> {
+        if !matches!(s.req_header().method.as_str(), "HEAD" | "GET") {
+            return crate::proxy::reply(s, 405, &[("allow", "GET, HEAD")], "").await;
         }
-        Ok((f, meta))
-    })
-    .await;
-    let Ok(Ok((f, meta))) = open else {
-        return crate::proxy::reply(s, 404, &[], "").await;
-    };
+        let name =
+            percent_encoding::percent_decode_str(relative.trim_start_matches('/')).decode_utf8();
+        let Ok(name) = name else {
+            return crate::proxy::reply(s, 400, &[], "").await;
+        };
+        let name = name.into_owned();
+        // Open on first use so a late mount can recover from an initial miss.
+        let dir = self.roots[file.root]
+            .get_or_try_init(|| async {
+                let dir = tokio::fs::File::open(file.root).await?;
+                if !dir.metadata().await?.is_dir() {
+                    return Err(std::io::ErrorKind::NotADirectory.into());
+                }
+                Ok::<_, std::io::Error>(Arc::new(dir.into_std().await))
+            })
+            .await;
+        let Ok(dir) = dir else {
+            return crate::proxy::reply(s, 404, &[], "").await;
+        };
+        let dir = Arc::clone(dir);
+        let mime = mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .to_string();
+        let open = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            use rustix::fs::{openat2, Mode, OFlags, ResolveFlags};
+            let fd = openat2(
+                dir.as_ref(),
+                name,
+                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+            )?;
+            let f = std::fs::File::from(fd);
+            let meta = f.metadata()?;
+            if !meta.is_file() {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            Ok((f, meta))
+        })
+        .await;
+        let Ok(Ok((f, meta))) = open else {
+            return crate::proxy::reply(s, 404, &[], "").await;
+        };
+        send_file(s, f, meta, mime, file.download_name, response_headers).await
+    }
+}
+
+async fn send_file(
+    s: &mut Session,
+    f: std::fs::File,
+    meta: std::fs::Metadata,
+    mime: String,
+    download_name: Option<Text>,
+    response_headers: &[(Text, Text)],
+) -> pingora::Result<bool> {
     let len = meta.len();
     let modified = meta
         .modified()
@@ -175,29 +207,29 @@ pub async fn file(
     {
         return crate::proxy::reply(s, 304, &[("etag", &etag)], "").await;
     }
-    let range = s
-        .req_header()
-        .headers
-        .get("range")
-        .and_then(|v| v.to_str().ok());
+    // Serve one byte range only. Ignore multipart requests and Range on HEAD.
+    let mut ranges = s.req_header().headers.get_all("range").iter();
+    let range = ranges
+        .next()
+        .filter(|_| s.req_header().method == "GET" && ranges.next().is_none())
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| raw.strip_prefix("bytes="))
+        .filter(|raw| !raw.contains(','));
     let (start, count, status) = if let Some(raw) = range {
-        let pair = raw
-            .strip_prefix("bytes=")
-            .and_then(|s| s.split_once('-'))
-            .and_then(|(a, b)| {
-                if a.is_empty() {
-                    let n = b.parse::<u64>().ok()?.min(len);
-                    (n > 0).then_some((len - n, n))
+        let pair = raw.split_once('-').and_then(|(a, b)| {
+            if a.is_empty() {
+                let n = b.parse::<u64>().ok()?.min(len);
+                (n > 0).then_some((len - n, n))
+            } else {
+                let st = a.parse::<u64>().ok()?;
+                let end = if b.is_empty() {
+                    len.saturating_sub(1)
                 } else {
-                    let st = a.parse::<u64>().ok()?;
-                    let end = if b.is_empty() {
-                        len.saturating_sub(1)
-                    } else {
-                        b.parse::<u64>().ok()?.min(len.saturating_sub(1))
-                    };
-                    (st < len && st <= end).then(|| (st, end - st + 1))
-                }
-            });
+                    b.parse::<u64>().ok()?.min(len.saturating_sub(1))
+                };
+                (st < len && st <= end).then(|| (st, end - st + 1))
+            }
+        });
         let Some((st, n)) = pair else {
             return crate::proxy::reply(
                 s,
@@ -222,12 +254,9 @@ pub async fn file(
             format!("bytes {start}-{}/{len}", start + count - 1),
         )?;
     }
-    if let Some(name) = file.download_name {
+    if let Some(name) = download_name {
         let arg = crate::proxy::param(s.req_header().uri.query().unwrap_or(""), name);
-        let filename = arg
-            .as_deref()
-            .unwrap_or("")
-            .trim_start_matches(char::from(39));
+        let filename = arg.as_deref().unwrap_or("").trim_start_matches('\'');
         let value = if filename.is_empty() {
             "attachment".into()
         } else {
@@ -248,20 +277,15 @@ pub async fn file(
         file.seek(std::io::SeekFrom::Start(start))
             .await
             .map_err(|_| pingora::Error::new(pingora::ErrorType::InternalError))?;
-        let mut remaining = count;
-        let mut buf = vec![0; 65536];
-        while remaining > 0 {
-            let limit = remaining.min(buf.len() as u64) as usize;
-            let n = file.read(&mut buf[..limit]).await.unwrap_or(0);
+        let mut reader = file.take(count);
+        while reader.limit() > 0 {
+            let mut chunk = bytes::BytesMut::with_capacity(reader.limit().min(64 * 1024) as usize);
+            let n = reader.read_buf(&mut chunk).await.unwrap_or(0);
             if n == 0 {
                 return Err(pingora::Error::new(pingora::ErrorType::ReadError));
             }
-            remaining -= n as u64;
-            s.write_response_body(
-                Some(bytes::Bytes::copy_from_slice(&buf[..n])),
-                remaining == 0,
-            )
-            .await?;
+            s.write_response_body(Some(chunk.freeze()), reader.limit() == 0)
+                .await?;
         }
     }
     Ok(true)
@@ -289,10 +313,7 @@ fn nginx_key(s: &str) -> Result<&str> {
     let v = v
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| {
-            v.strip_prefix((39u8) as char)
-                .and_then(|s| s.strip_suffix((39u8) as char))
-        })
+        .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
         .unwrap_or(v);
     ensure!(
         !v.is_empty()

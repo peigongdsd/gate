@@ -30,6 +30,7 @@
         printf fixture-pass >client-secret
         printf 'set $secure_link_secret "fixture-signing-key";' >signed
         printf 'abcdefghij' >sample.txt
+        head -c 150000 /dev/urandom >large.bin
         chgrp gate server.key
         chmod 0640 server.key
       fi

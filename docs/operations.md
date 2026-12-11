@@ -94,7 +94,9 @@ To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth
 
 ## Routing and qualification
 
-Literal exact routes take precedence, followed by the ordered `virtualHosts.<host>.patterns` regex list and then the longest segment-prefix. Regex routes support capture expansion in rewrites, redirects and file paths. File serving uses Linux directory-relative opens and supports byte ranges. Input identity headers and Gate cookies are stripped before application forwarding.
+Gate opens each configured file root on first use and keeps the directory handle until restart. Changes to files inside it are visible immediately. Restart Gate if you replace the root directory, change its symlink target or mount a different filesystem over it. Gate serves a single byte range on GET and sends the full representation for a multi-range request. HEAD returns the headers for the full file.
+
+Literal exact routes take precedence, followed by the ordered `virtualHosts.<host>.patterns` regex list and then the longest segment-prefix. Regex routes support capture expansion in rewrites, redirects and file paths. Input identity headers and Gate cookies are stripped before application forwarding.
 
 Literal locations, `excludePrefix` entries and table prefixes may contain non-ASCII characters. They match the percent-encoded request path, so `locations."/café"` serves `/caf%C3%A9`. Patterns must be written against the encoded path, for example `^/caf%C3%A9/(.*)$`.
 

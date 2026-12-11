@@ -33,7 +33,7 @@ fn request_authority(headers: &HeaderMap, uri: &Uri) -> std::result::Result<Auth
         .iter()
         .map(|(k, v)| k.as_str().len() + v.len())
         .sum::<usize>()
-        > 32768
+        > crate::MAX_HEADER_BYTES
         || headers.len() > 100
     {
         return Err(431);
@@ -165,7 +165,7 @@ impl Gateway {
             Err(status) => return reply(s, status, &[], "").await,
         };
         match self.authorize(req, ctx, routed).await {
-            Ok(authorized) => Self::dispatch(s, ctx, authorized).await,
+            Ok(authorized) => self.dispatch(s, ctx, authorized).await,
             Err(Denial::Status(status)) => reply(s, status, &[], "").await,
             Err(Denial::Redirect(url)) => reply(s, 302, &[("location", &url)], "").await,
             Err(Denial::Login(provider)) => {
@@ -421,6 +421,7 @@ impl Gateway {
     }
 
     async fn dispatch(
+        &self,
         s: &mut Session,
         ctx: &mut Context,
         Authorized(routed): Authorized<'_>,
@@ -441,7 +442,7 @@ impl Gateway {
         let (pool, transform) = match &r.action {
             Action::File(file) => {
                 let relative = crate::routes::expand(file.relative, &caps, path);
-                return crate::routes::file(s, file, r.res_headers, relative).await;
+                return self.rules.file(s, file, r.res_headers, relative).await;
             }
             Action::Redirect {
                 origin,
@@ -487,7 +488,7 @@ mod tests {
         headers.clear();
         headers.insert("x", "a".repeat(32767).parse().unwrap());
         assert!(request_authority(&headers, &uri).is_ok());
-        headers.insert("x", "a".repeat(32768).parse().unwrap());
+        headers.insert("x", "a".repeat(crate::MAX_HEADER_BYTES).parse().unwrap());
         assert_eq!(request_authority(&headers, &uri), Err(431));
     }
 
