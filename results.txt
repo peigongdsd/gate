@@ -1,0 +1,12 @@
+17 rules, 11 tracked, 210 DFA, 216 TDFA before minimization, 3 max registers
+max live 3
+212 reduced
+paired symbolic states 639
+Office Stats { hosts: 1, cases: 966, wins: 376, spans: 657, missing: 0, empty: 0, templates: 0, pruned: 750, swaps: 0, handoffs: 202, states: 212, symbolic: 639, split_checks: 46720 }
+1114 inputs per synthetic host ; 124 patterns
+synthetic Stats { hosts: 129, cases: 143706, wins: 55805, spans: 145580, missing: 20091, empty: 53424, templates: 10368, pruned: 117559, swaps: 1279, handoffs: 16641, states: 1006, symbolic: 1273, split_checks: 737792 }
+Detected finish
+Detected transfer
+Detected handoff
+Detected sequential
+Detected early

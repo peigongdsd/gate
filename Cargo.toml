@@ -1,0 +1,15 @@
+[package]
+name = "gate-tdfa-validation"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+regex = "=1.13.2"
+regex-automata = "=0.4.19"
+regex-syntax = "=0.8.12"
+
+[profile.dev]
+opt-level = 1
+debug = 0
