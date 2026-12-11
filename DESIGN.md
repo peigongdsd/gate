@@ -17,13 +17,12 @@ A NixOS configuration chooses the listeners, applications and access policies of
 | Merge declarations and validate references | [NixOS module](nix/module.nix) | Each route selects one action. A host can use several policies for one native provider or use forward authentication. Aliases must be unique on each listener. |
 | Render configuration as data | [Site renderer](nix/render.nix) and [Rust syntax helpers](nix/rust.nix) | Attribute sets render in key order. Lists retain declaration order. Configuration strings pass through one Rust literal encoder that preserves Nix store references. |
 | Define the compiled representation | [Rust model](src/model.rs) | Enum variants carry the data for a match, an action, or an authentication backend. The compiler checks the handlers and the CLI inventory against these variants. |
-| Index literal paths | [Path index](src/index.rs) | Rust builds one compressed radix tree per virtual host during constant evaluation. Its nodes refer to the original path bytes and host-local route IDs. |
-| Compile paths | [Build script](build.rs) and [route compiler](gate-codegen/src/lib.rs) | Cargo reads the same typed site as the binary and generates Rust selectors. Each selector returns a host-local route ID or a miss. |
-| Prepare runtime values | [Routing](src/routing.rs) | Gate parses networks and origins, prepares HTTP/3 advertisements and compiles ordered regexes once before serving requests. |
+| Compile paths | [Build script](build.rs) and [route compiler](gate-codegen/src/lib.rs) | Cargo reads the same typed site as the binary and generates one Rust selector per host. Each selector returns a host-local route ID or a miss. A host that cannot compile fails the build with an explanation. |
+| Prepare runtime values | [Routing](src/routing.rs) | Gate parses networks and origins, prepares HTTP/3 advertisements and compiles capture regexes once before serving requests. |
 
 Nix emits each named table in key order and resolves references to typed IDs in that table. Each listener maps canonical hostnames and aliases to host IDs. Shared callback paths map to provider IDs within their host. IDs can change between builds, so Gate keeps them out of persistent session records.
 
-Each host's literal paths appear in byte order, followed by regexes in declaration order. The Rust compiler checks this invariant and builds the literal index from those same route declarations. No serialized copy or runtime tree builder is needed. The configured package runs Cargo tests against the generated site, so invalid origins, regexes, client networks, header declarations and forward-auth URLs can fail the build with deployment credentials still offline.
+Each host's literal locations appear in key order, followed by patterns in declaration order. The route compiler ranks them itself, so only the order of patterns carries meaning. No serialized copy or runtime builder is needed. The configured package runs Cargo tests against the generated site, so invalid origins, regexes, client networks, header declarations and forward-auth URLs can fail the build with deployment credentials still offline.
 
 At startup, workers share the compiled tables and the runtime values prepared from them. The daemon also opens the credentials, certificate files and redb state that belong to the deployment. The renderer check compiles a synthetic site and reads its Rust values back, including Unicode, literal backslashes, capture substitutions and a referenced store file.
 
@@ -37,11 +36,26 @@ in a slash requires that slash. For example, `/docs` matches `/docs/pages`
 and skips `/docs-extra`. If `/docs/pages/` excludes `/docs/pages/raw`, the
 parent `/docs` can still win for `/docs/pages/raw/file`.
 
-With the default `routing.tablePrefixes = [ ];`, a literal-only host uses
-its radix tree. For a host with patterns, Gate compiles all locations,
-patterns and exclusions together into a deterministic finite automaton
-(DFA). It emits native Rust branches by default. To move selected subtrees
-into a compact transition table, set one option on the host.
+Every host's locations, patterns and exclusions compile together into one
+deterministic finite automaton (DFA). Literal locations share an anchored
+byte trie. The [compiler](gate-codegen/src/automaton.rs) lowers patterns to
+a Thompson NFA and computes reachable sets of active states. At each boundary
+it evaluates end assertions separately and records the winning route if
+input stops there. This lets a later byte invalidate an exact match without
+losing a parent prefix or a partially matched pattern. Once a rule has
+matched for good and can no longer be excluded, the sets drop every rule it
+outranks, which keeps them close to the minimal machine. Minimization groups
+states by both their answer and their transitions.
+
+Routed paths are ASCII. Gate keeps every byte outside the unreserved set
+percent-encoded, including non-ASCII bytes that a client sent raw. Literal
+locations, `excludePrefix` entries and table prefixes may contain non-ASCII
+characters: they match the percent-encoded request path, so
+`locations."/café"` matches `/caf%C3%A9`. Patterns must be ASCII and match
+the encoded path directly. The build error shows the encoded spelling.
+
+By default the DFA is emitted as native Rust branches. To move selected
+subtrees into a compact transition table, list them on the host.
 
 ```nix
 services.gate.virtualHosts."app.example.net".routing.tablePrefixes = [
@@ -51,9 +65,9 @@ services.gate.virtualHosts."app.example.net".routing.tablePrefixes = [
 ```
 
 These hints need no corresponding location. They create no routes and
-change no policies. Use canonical ASCII paths without a trailing slash.
-`[ "/" ]` selects a table for the whole host. Child hints under an existing
-hint and duplicate entries have no further effect.
+change no policies. Use paths without a trailing slash. `[ "/" ]` selects a
+table for the whole host. Child hints under an existing hint and duplicate
+entries have no further effect.
 
 | Request path | With the hints above |
 | --- | --- |
@@ -61,13 +75,6 @@ hint and duplicate entries have no further effect.
 | `/ap/`, `/ap/x` | Continue in the table after consuming `/ap/`. |
 | `/api`, `/api/x`, `/ap-1` | Keep executing native branches. |
 | `/assets/x` | Enter the same table at the row reached through `/assets/`. |
-
-The [compiler](gate-codegen/src/automaton.rs) lowers the parsed expressions
-to a Thompson NFA, then computes reachable sets of active states. At each
-boundary it evaluates end assertions separately and records the winning
-route if input stops there. This lets a later byte invalidate an exact
-match without losing a parent prefix or a partially matched pattern.
-Minimization groups states by both their answer and their transitions.
 
 The [splitter](gate-codegen/src/plan.rs) pairs each state with progress
 through a trie of the requested prefixes. Two paths can share a minimized
@@ -82,13 +89,24 @@ template uses a dollar expansion, Gate extracts captures with the winning
 regex on the complete path. If that match fails, the request fails instead
 of moving to a lower-priority route.
 
-`gate describe` reports `radix`, `native`, `hybrid`, `table` or `ordered`
-for each host. Non-ASCII input always uses the original radix and ordered
-regex matcher. Unsupported assertions such as word boundaries, or a
-compiler limit such as 4,096 DFA states or 4 MiB of generated Rust per
-host, retain the complete original matcher with a build warning. An
-explicit table request in that situation fails the build. Invalid regexes
-also fail the configured package build.
+`gate describe` prints `routing native`, or `routing table` followed by the
+host's table prefixes.
+
+There is no fallback matcher. A host that cannot compile fails the build,
+and the message names the host and the fix. Only one failure is solved by
+a table.
+
+| Failure | Does `tablePrefixes` help? |
+| --- | --- |
+| Native Rust for the host exceeds 4 MiB | Yes. The message suggests `[ "/" ]` or the largest subtrees. |
+| The table exceeds 4 Mi cells | No. Reduce or split the host's routes. |
+| More than 65,536 DFA states, or the NFA or subset construction budget | No. A table encodes the same automaton. Unanchored patterns are the usual cause. |
+| More than 4,096 routes on one host | No. Split the host's routes. |
+| Word boundaries (`\b`, `\B`) | No. Spell the boundary out, for example `^/word(?:[^A-Za-z0-9_]\|$)`. |
+| Invalid regex, or a non-ASCII pattern | No. Fix the pattern. |
+
+Measured on the compiler's own tests, 1,024 literal routes compile natively
+to about 320 KB of Rust, and 4,096 compile as a table in under a second.
 
 ## Concurrency
 
@@ -130,9 +148,9 @@ OIDC client secrets and signed-link keys enter via systemd credentials. Certific
 
 ## Performance boundaries
 
-Gate uses binary search for hostnames on a listener and shared callback paths on a host. Pools, access policies, providers and parsed networks are addressed by ID. The radix tree follows one path through contiguous arrays of nodes. A compiled DFA takes at most one transition per path byte, with no allocation or separate exclusion scan. Native branches trade instruction space for direct comparisons. Table lookups use a byte class and a row offset. Captures, the ASCII check, fallback matching and the selected action have their own costs.
+Gate uses binary search for hostnames on a listener and shared callback paths on a host. Pools, access policies, providers and parsed networks are addressed by ID. A compiled DFA takes at most one transition per path byte, with no allocation or separate exclusion scan. Native branches trade instruction space for direct comparisons. Table lookups use a byte class and a row offset. Captures and the selected action have their own costs. In a microbenchmark of 19 literal routes and 20-byte paths, native selection took about 4 ns and table selection about 7 ns per lookup, against roughly 40 µs of CPU for a whole request.
 
-The following historical results cover the earlier move from linear scans to startup-built indexes, before compile-time radix trees. A loopback comparison against revision `61621d6` measured serial HTTP/1.1 requests to local status routes. Half hit a rotating exact route on the last host and half fell through to its 404 prefix. The client and single-worker server ran on separate cores with access logging disabled. Each value is the median of three runs of 6,800 requests after warm-up.
+The following historical results cover the earlier move from linear scans to startup-built indexes, before compiled selectors. A loopback comparison against revision `61621d6` measured serial HTTP/1.1 requests to local status routes. Half hit a rotating exact route on the last host and half fell through to its 404 prefix. The client and single-worker server ran on separate cores with access logging disabled. Each value is the median of three runs of 6,800 requests after warm-up.
 
 | Hosts | Exact routes on the active host | Gate CPU per request, previous → indexed | Client p95, previous → indexed |
 | ---: | ---: | ---: | ---: |

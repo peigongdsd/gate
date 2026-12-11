@@ -106,7 +106,7 @@ fn emitted_rust_agrees_with_the_reference() {
     let mut src = String::from("#![allow(unused_mut)]\nstruct RouteId(u32);\n");
     for (name, prefixes) in [
         ("native", &[][..]),
-        ("hybrid", &["/ap", "/assets", "/ap/fixed", "/ap"][..]),
+        ("split", &["/ap", "/assets", "/ap/fixed", "/ap"][..]),
         ("table", &["/"][..]),
     ] {
         let body = compile(&rules, prefixes).unwrap();
@@ -121,7 +121,7 @@ fn emitted_rust_agrees_with_the_reference() {
         fn main() {
             for case in include_str!("cases").lines() {
                 let (expected, path) = case.split_once(' ').unwrap();
-                for select in [native, hybrid, table] {
+                for select in [native, split, table] {
                     assert_eq!(select(path.as_bytes()).map_or(-1, |id| i64::from(id.0)),
                                expected.parse::<i64>().unwrap(), "{path:?}");
                 }

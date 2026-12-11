@@ -469,7 +469,7 @@ in
             readGroup = optionalText "Group that grants the Gate service read access to the certificate and private key.";
           })) null "Explicit certificate and key files for HTTPS when using an external certificate manager.";
           tls.trustBundleFile = text "PEM trust roots for validating this host's certificate at load time. Empty uses system roots.";
-          routing.tablePrefixes = list "Compile these path subtrees as DFA tables. / selects the whole host. /api covers /api and its descendants, never /apiary. No location declaration is required. Leave empty for native regex routing and literal-only radix trees. Explicit requests must compile successfully.";
+          routing.tablePrefixes = list "Compile these path subtrees as DFA tables instead of native Rust branches. / selects the whole host. /api covers /api and its descendants, never /apiary. No location declaration is required. If a host's native selector exceeds the size limit, the build fails and suggests this option.";
           locations = collection routeOpts "Routes keyed by literal path. Gate tries exact matches, then patterns, then the longest matching segment prefix.";
           patterns =
             opt
