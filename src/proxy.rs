@@ -1,6 +1,5 @@
 use crate::{
     auth::{self, Auth, Identity},
-    index::RouteId,
     model::*,
     routing::ListenerHosts,
     site::SITE,
@@ -78,7 +77,7 @@ pub struct Context {
 }
 impl Context {
     fn route(&self) -> Option<&'static Route> {
-        Some(SITE.hosts[self.host?.0].routes.route(self.route?))
+        Some(SITE.hosts[self.host?.0].route(self.route?))
     }
 }
 
@@ -104,6 +103,10 @@ fn canon(path: &str) -> Option<String> {
             } else {
                 out.extend(format!("%{v:02X}").bytes())
             }
+        } else if c >= 128 {
+            // Clients should percent-encode non-ASCII bytes. Encode raw ones
+            // here so that routing and upstreams only ever see ASCII paths.
+            out.extend(format!("%{c:02X}").bytes())
         } else {
             if matches!(c, b'\\' | b'?' | b'#') || c <= 32 || c == 127 {
                 return None;
@@ -112,6 +115,7 @@ fn canon(path: &str) -> Option<String> {
         }
     }
     let s = String::from_utf8(out).ok()?;
+    debug_assert!(s.is_ascii());
     (!s.split('/').any(|x| x == "." || x == "..")).then_some(s)
 }
 
@@ -425,7 +429,7 @@ impl ProxyHttp for Gateway {
             return reply(s, 404, &[], "").await;
         };
         ctx.route = Some(route);
-        let r = h.routes.route(route);
+        let r = h.route(route);
         let peer = if self.bridge {
             headers
                 .get("x-gate-peer")
@@ -621,7 +625,10 @@ impl ProxyHttp for Gateway {
         };
         let mut forward = path.as_str();
         if strip && r.path != "/" {
-            forward = forward.strip_prefix(r.path).unwrap_or(forward);
+            // The DFA matches the percent-encoded spelling of literal paths.
+            let prefix: std::borrow::Cow<'_, str> =
+                percent_encoding::utf8_percent_encode(r.path, percent_encoding::CONTROLS).into();
+            forward = forward.strip_prefix(prefix.as_ref()).unwrap_or(forward);
             if forward.is_empty() {
                 forward = "/"
             }
@@ -933,6 +940,14 @@ mod tests {
             format!("https://docs.test{query}")
         );
         assert_eq!(canon("/file%3F%23").as_deref(), Some("/file%3F%23"));
+        // Routing only ever sees ASCII. Raw and encoded spellings agree.
+        assert_eq!(canon("/café").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/caf%C3%A9").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/caf%c3%a9").as_deref(), Some("/caf%C3%A9"));
+        assert_eq!(canon("/%7Euser").as_deref(), Some("/~user"));
+        for path in ["/", "/a/b", "/café/ü", "/%E2%82%AC", "/x%20y", "/a:b@c"] {
+            assert!(canon(path).unwrap().is_ascii(), "{path}");
+        }
         for invalid in [
             "", "relative", "//other", "/a?b", "/a#b", "/a\\b", "/a b", "/a\nb",
         ] {

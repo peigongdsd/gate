@@ -96,6 +96,30 @@ To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth
 
 Literal exact routes take precedence, followed by the ordered `virtualHosts.<host>.patterns` regex list and then the longest segment-prefix. Regex routes support capture expansion in rewrites, redirects and file paths. File serving uses Linux directory-relative opens and supports byte ranges. Input identity headers and Gate cookies are stripped before application forwarding.
 
+Literal locations, `excludePrefix` entries and table prefixes may contain non-ASCII characters. They match the percent-encoded request path, so `locations."/café"` serves `/caf%C3%A9`. Patterns must be written against the encoded path, for example `^/caf%C3%A9/(.*)$`.
+
+### Route compilation errors
+
+Every host's routes compile into the proxy binary. A host that cannot compile fails the system build with a message that names the host and the fix. A host with too many native branches suggests a table:
+
+```text
+Gate cannot compile the routes of virtual host "app.example.net".
+  The native selector for 41230 DFA states exceeds 4 MiB of generated Rust.
+  Compile the whole host as a lookup table:
+    services.gate.virtualHosts."app.example.net".routing.tablePrefixes = [ "/" ];
+  or list only its largest subtrees, for example [ "/api" ].
+```
+
+A pattern the compiler cannot express names the pattern and a rewrite:
+
+```text
+Gate cannot compile the routes of virtual host "app.example.net".
+  The pattern "^/word\\b" uses a word boundary (\b or \B), which Gate's route compiler does not support.
+  Spell the boundary out instead. For example, write ^/word(?:[^A-Za-z0-9_]|$) instead of ^/word\b.
+```
+
+An automaton that is too large says that a table cannot help and lists the host's patterns. Anchor unanchored patterns with `^`, or replace them with locations and `excludePrefix`.
+
 The [design specification](../DESIGN.md) covers compilation, routing, authentication and certificate rotation. The module definitions are in [nix/module.nix](../nix/module.nix). The test configurations are runnable fixtures for plain HTTP, TLS, QUIC, DNS issuance and OIDC. Run `nix flake check -L` on Linux with KVM. A production migration requires testing the actual application's routes, upstream permissions, authentication integration and cutover plan.
 
 ## Operational settings

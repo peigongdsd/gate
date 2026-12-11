@@ -194,7 +194,7 @@ let
       redirect_status = toString h.httpRedirectStatus;
       certificate = certificate name h.tls;
       table_prefixes = strings (lib.unique h.routing.tablePrefixes);
-      routes = "crate::index::routes!(${routes})";
+      inherit routes;
     };
   provider =
     name: p:

@@ -1,6 +1,5 @@
 mod auth;
 mod device;
-mod index;
 mod ingress;
 mod model;
 mod plain;
@@ -31,7 +30,7 @@ fn main() -> Result<()> {
             for (i, h) in SITE.hosts.iter().enumerate() {
                 println!("host {} {}", h.name, h.origin);
                 println!("  routing {}", routing::backend(i));
-                for r in h.routes.all {
+                for r in h.routes {
                     let action = match &r.action {
                         Action::Proxy { pool, .. } => format!("proxy {}", SITE.pools[pool.0].name),
                         Action::Redirect {

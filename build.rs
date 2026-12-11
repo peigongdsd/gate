@@ -1,20 +1,17 @@
 //! Compile the exact site that the target binary will use. A build dependency
 //! keeps the compiler on the build host even for cross-compilation.
-#[allow(dead_code, unused_imports, unused_macros)]
-#[path = "src/index.rs"]
-mod index;
 #[allow(dead_code)]
 #[path = "src/model.rs"]
 mod model;
 #[path = "src/site.rs"]
 mod site;
 
-use gate_codegen::{Error, Kind, Rule};
+use gate_codegen::{Kind, Rule};
 use model::RouteMatch;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
-    for file in ["src/index.rs", "src/model.rs", "src/site.rs"] {
+    for file in ["src/model.rs", "src/site.rs"] {
         println!("cargo:rerun-if-changed={file}");
     }
     let mut source = String::new();
@@ -22,7 +19,6 @@ fn main() {
     for (i, host) in site::SITE.hosts.iter().enumerate() {
         let rules: Vec<_> = host
             .routes
-            .all
             .iter()
             .map(|r| Rule {
                 kind: match r.matcher {
@@ -35,10 +31,8 @@ fn main() {
             })
             .collect();
         let prefixes = host.table_prefixes;
-        if prefixes.is_empty() && !rules.iter().any(|r| r.kind == Kind::Regex) {
-            selectors.push("None".to_owned());
-            continue;
-        }
+        // Every host gets a compiled selector. There is no runtime fallback:
+        // a host that can't compile fails the build with an explanation.
         match gate_codegen::compile(&rules, prefixes) {
             Ok(body) => {
                 writeln!(
@@ -46,21 +40,17 @@ fn main() {
                     "#[allow(unused_mut)]\nfn host_{i}(path: &[u8]) -> Option<RouteId> {{\n{body}}}"
                 )
                 .unwrap();
-                selectors.push(format!("Some(host_{i})"));
+                selectors.push(format!("host_{i}"));
             }
-            Err(e @ (Error::Unsupported(_) | Error::Budget(_))) if prefixes.is_empty() => {
-                println!(
-                    "cargo:warning=Gate host {} uses the original selector: {e}",
-                    host.name
-                );
-                selectors.push("None".to_owned());
+            Err(e) => {
+                eprintln!("{}", gate_codegen::explain(host.name, &rules, prefixes, &e));
+                std::process::exit(1);
             }
-            Err(e) => panic!("Gate routing for {}: {e}", host.name),
         }
     }
     writeln!(
         source,
-        "static SELECTORS: [Option<Selector>; crate::site::SITE.hosts.len()] = [{}];",
+        "static SELECTORS: [Selector; crate::site::SITE.hosts.len()] = [{}];",
         selectors.join(", ")
     )
     .unwrap();

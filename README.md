@@ -167,9 +167,10 @@ nix build .#nixosConfigurations.web.config.system.build.gate
 ```
 
 To read the generated Rust tables directly, build
-`config.system.build.gateSource`. The [routing design](DESIGN.md#compiling-paths)
-explains the modes in `gate describe` and how to use `routing.tablePrefixes`
-for selected subtrees.
+`config.system.build.gateSource`. Every host's routes compile to one verified
+DFA. A host that cannot compile fails the build with a message that names the
+fix. The [routing design](DESIGN.md#compiling-paths) explains the output of
+`gate describe` and how to use `routing.tablePrefixes` for selected subtrees.
 
 NixOS handles DNS-01 issuance and renewal through `security.acme`. Once
 the first certificate is ready, Gate can serve HTTPS. On renewal, the
