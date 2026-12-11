@@ -21,8 +21,10 @@ fn key(a: SocketAddr) -> String {
         std::net::IpAddr::V4(v) => format!("{:08X}", u32::from_ne_bytes(v.octets())),
         std::net::IpAddr::V6(v) => v
             .octets()
-            .chunks_exact(4)
-            .map(|w| format!("{:08X}", u32::from_ne_bytes(w.try_into().unwrap())))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| format!("{:08X}", u32::from_ne_bytes(*w)))
             .collect(),
     };
     format!("{addr}:{:04X}", a.port())

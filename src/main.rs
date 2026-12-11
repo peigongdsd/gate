@@ -63,11 +63,13 @@ fn main() -> Result<()> {
         !SITE.listeners.is_empty(),
         "build a configured Gate with the NixOS module"
     );
-    let mut conf = ServerConf::default();
-    conf.max_retries = 4; // total connection attempts across resolved addresses
-    conf.threads = std::thread::available_parallelism()?.get().min(16);
-    conf.grace_period_seconds = Some(5);
-    conf.graceful_shutdown_timeout_seconds = Some(30);
+    let conf = ServerConf {
+        max_retries: 4, // total connection attempts across resolved addresses
+        threads: std::thread::available_parallelism()?.get().min(16),
+        grace_period_seconds: Some(5),
+        graceful_shutdown_timeout_seconds: Some(30),
+        ..Default::default()
+    };
     let mut srv = Server::new_with_opt_and_conf(None, conf);
     srv.bootstrap();
     srv.add_service(ingress::Ingress::new(&srv.configuration)?);

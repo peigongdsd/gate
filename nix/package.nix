@@ -39,6 +39,7 @@ gateCrane.buildPackage (
   common
   // {
     cargoArtifacts = gateCrane.buildDepsOnly common;
+    passthru.checkInputs = { inherit (common) nativeBuildInputs buildInputs; };
     cargoTestExtraArgs = "--workspace";
     postPatch = lib.optionalString (site != null) "cp ${site} src/site.rs";
     meta.mainProgram = "gate";
