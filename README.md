@@ -187,7 +187,9 @@ for shared callback hosts and forward authentication.
 ## Public and Tailscale sites on one port
 
 Gate binds each listener to its own network interface, so a public site and a
-tailnet-only site can both use port 443, each with its own virtual hosts.
+tailnet-only site can both use port 443, each with its own virtual hosts. A
+listener with `transport = "tailscale"` follows the Tailscale interface instead
+of binding IP addresses.
 
 ```nix
 services.tailscale.enable = true;
@@ -215,8 +217,10 @@ services.gate = {
 };
 ```
 
-Gate waits for the Tailscale interface and reopens its sockets if Tailscale
-recreates it, while other sites keep running. This needs Tailscale's kernel
+The Tailscale transport binds TCP and, with HTTP/3, UDP to
+`services.tailscale.interfaceName` (normally `tailscale0`). Gate waits for the
+interface and reopens its sockets if Tailscale recreates it, while other sites
+keep running. This needs Tailscale's kernel
 networking mode and [HTTPS certificates enabled](https://tailscale.com/kb/1153/enabling-https)
 on your tailnet.
 
@@ -235,23 +239,29 @@ to route every request for the machine. Gate goes one step further: instead of
 generating a config file for a general-purpose proxy, it builds the proxy.
 
 ```mermaid
-flowchart LR
-    A["services.gate options"] --> B["Nix module: merge and validate"]
-    B --> C["Typed Rust site tables"]
-    C --> D["Route compiler: one verified DFA per host"]
-    C --> E["Pingora proxy"]
-    D --> E
-    E --> F["gate binary in the NixOS generation"]
-    F --> G["systemd: gate.service"]
+flowchart TD
+    subgraph build ["nixos-rebuild"]
+        A["services.gate"] --> B["Nix validation"]
+        B --> C["Typed site tables"]
+        C -->|"routes"| D["Route compiler builds a DFA"]
+        D --> N["Native Rust branches"]
+        D -->|"tablePrefixes"| T["Transition table"]
+        C -->|"config data"| P["Cargo build with Pingora"]
+        N --> P
+        T --> P
+    end
+    P -->|"gate binary"| G["gate.service"]
 ```
 
 - **Nix evaluation** merges declarations from every module, resolves references
   to upstreams, policies and certificates, and rejects invalid values.
 - **The route compiler** turns each host's locations, patterns and exclusions
-  into one deterministic automaton. It checks the result against the original
-  rules and fails the build, with a message naming the fix, if a host cannot
-  compile. Large hosts can move subtrees into a lookup table with
-  `routing.tablePrefixes`.
+  into a deterministic automaton and checks it against the original rules. It
+  emits the automaton as native Rust branches, or as a transition table for the
+  subtrees listed in `routing.tablePrefixes`. A host that cannot compile fails
+  the build with a message naming the fix.
+- **Cargo** compiles the site tables and the selectors together with Pingora
+  into one `gate` binary.
 - **At runtime** workers share the compiled tables. Certificates, secrets and
   OIDC sessions stay outside the binary, in their usual NixOS locations.
 
