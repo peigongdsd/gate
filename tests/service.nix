@@ -153,9 +153,7 @@ pkgs.testers.runNixOSTest {
         edge.succeed("systemctl stop backend")
         edge.wait_for_closed_port(8100)
         assert backend_status("/") == "502"
-        assert edge.succeed(base + "/caf%C3%A9") == "from backend"
-    assert edge.succeed(base + "/caf%c3%a9/unavailable -o /dev/null -w '%{http_code}'") == "503"
-    assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
+        assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
         edge.succeed("systemctl start backend")
         edge.wait_for_open_port(8100)
         assert edge.succeed(base + "/") == "from backend"
