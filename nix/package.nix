@@ -22,7 +22,7 @@ let
   common = {
     inherit src;
     pname = "gate";
-    version = "0.1.0";
+    version = "0.2.0";
     CARGO_PROFILE = "release";
     nativeBuildInputs = [
       pkg-config
