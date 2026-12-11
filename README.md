@@ -247,7 +247,7 @@ flowchart LR
         C -->|"routes"| D["Route compiler builds a DFA"]
         D --> N["Native Rust branches"]
         D -->|"tablePrefixes"| T["Transition table"]
-        C --> P["Cargo build with Pingora"]
+        C -->|"config data"| P["Cargo build with Pingora"]
         N --> P
         T --> P
     end
