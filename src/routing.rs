@@ -224,22 +224,11 @@ fn uses_captures(route: &Route) -> bool {
     }
 }
 
-// Percent-encode non-ASCII bytes, as canon() does for request paths.
 #[cfg(test)]
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| {
-            if b.is_ascii() {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
+use gate_codegen::encode;
 
-// A deliberately simple linear oracle for Gate's selection rule. It shares
-// nothing with the route compiler: an exact location wins, then the first
+// A deliberately simple linear oracle for Gate's selection rule. Selection is
+// independent of the route compiler: an exact location wins, then the first
 // matching pattern in declaration order, then the longest segment prefix.
 // Rules whose excludePrefix matches the path are skipped.
 #[cfg(test)]
@@ -247,7 +236,10 @@ fn reference(host: &Host, path: &str) -> Option<RouteId> {
     let mut prefix: Option<(usize, usize)> = None;
     let mut pattern = None;
     for (i, r) in host.routes.iter().enumerate() {
-        if r.exclude.iter().any(|s| path.starts_with(&encode(s))) {
+        if r.exclude
+            .iter()
+            .any(|s| path.starts_with(encode(s).as_ref()))
+        {
             continue;
         }
         let literal = encode(r.path);

@@ -15,6 +15,8 @@ use model::{Action, RouteMatch};
 use pingora::server::{configuration::ServerConf, Server};
 use site::SITE;
 
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match std::env::args().nth(1).as_deref().unwrap_or("serve") {

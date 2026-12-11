@@ -86,7 +86,7 @@ async fn serve(conn: quinn::Connection, bridge: Arc<Path>) -> Result<()> {
         .context("missing SNI")?
         .into();
     let mut h3 = h3::server::builder()
-        .max_field_section_size(32768)
+        .max_field_section_size(crate::MAX_HEADER_BYTES as u64)
         .build(h3_quinn::Connection::new(conn.clone()))
         .await?;
     while let Some(req) = h3.accept().await? {

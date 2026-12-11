@@ -53,5 +53,8 @@ httparse = "1"
 [workspace]
 members = ["gate-codegen"]
 
+[dev-dependencies]
+gate-codegen = { path = "gate-codegen" }
+
 [build-dependencies]
 gate-codegen = { path = "gate-codegen" }
