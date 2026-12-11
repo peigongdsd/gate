@@ -1,6 +1,6 @@
 # Gate
 
-[![Gate CI](https://github.com/peigongdsd/gate/actions/workflows/ci.yml/badge.svg)](https://github.com/peigongdsd/gate/actions/workflows/ci.yml)
+[![Gate CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fpeigongdsd%2Fgate%2Fci-badge%2Fstatus.json)](https://github.com/peigongdsd/gate/actions/workflows/ci.yml)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
 [![Built on Pingora](https://img.shields.io/badge/built%20on-Pingora-orange.svg)](https://github.com/cloudflare/pingora)
 [![NixOS module](https://img.shields.io/badge/NixOS-module-5277C3.svg?logo=nixos&logoColor=white)](nix/module.nix)

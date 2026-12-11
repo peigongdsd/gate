@@ -1,0 +1,52 @@
+name: Update Gate CI badge
+
+on:
+  workflow_run:
+    workflows: ["Gate CI"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency: gate-ci-badge
+
+jobs:
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion != 'cancelled' &&
+       github.event.workflow_run.conclusion != 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      # Read only run metadata. Never check out code in this write-enabled job.
+      - name: Publish the latest conclusive main build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Recompute after reruns so an older build cannot replace a newer result.
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          for ((page=1; ; page++)); do
+            data=$(gh api "$runs?branch=main&event=push&status=completed&per_page=100&page=$page")
+            result=$(jq -r 'first(.workflow_runs[].conclusion | select(. != "cancelled" and . != "skipped" and . != null)) // empty' <<< "$data")
+            if [[ -n "$result" ]]; then break; fi
+            if jq -e '.workflow_runs | length < 100' <<< "$data" >/dev/null; then exit 0; fi
+          done
+
+          case "$result" in
+            success) message=passing; color=brightgreen ;;
+            failure) message=failing; color=red ;;
+            *) message="$result"; color=orange ;;
+          esac
+          badge=$(jq -cn --arg message "$message" --arg color "$color" \
+            '{schemaVersion:1, label:"Gate CI", $message, $color}')
+          file="repos/$GITHUB_REPOSITORY/contents/status.json"
+          current=$(gh api "$file?ref=ci-badge")
+          if [[ "$(jq -r '.content | @base64d' <<< "$current")" == "$badge" ]]; then exit 0; fi
+          gh api --silent --method PUT "$file" -f branch=ci-badge \
+            -f sha="$(jq -r .sha <<< "$current")" -f message="Gate CI $message" \
+            -f content="$(printf '%s' "$badge" | base64 -w0)"
