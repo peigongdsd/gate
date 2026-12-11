@@ -12,7 +12,7 @@ let
   quote = rust.string;
   inherit (lib) boolToString;
   strings = values: array (map quote values);
-  optionalString = value: quote (if value == null then "" else value);
+  optionalString = value: if value == null || value == "" then "None" else "Some(${quote value})";
   table = render: attrs: array (lib.mapAttrsToList render attrs);
   headers = attrs: array (lib.mapAttrsToList (name: value: "(${quote name}, ${quote value})") attrs);
 
@@ -88,9 +88,9 @@ let
     name: u:
     struct "Pool" {
       name = quote name;
-      sni = quote u.tls.serverName;
-      ca = quote u.tls.caFile;
-      authority = quote u.hostHeader;
+      sni = optionalString u.tls.serverName;
+      ca = optionalString u.tls.caFile;
+      authority = optionalString u.hostHeader;
       connect = toString u.connectTimeoutSeconds;
       idle = toString u.idleTimeoutSeconds;
       ws_idle = toString u.websocketIdleTimeoutSeconds;
@@ -113,17 +113,19 @@ let
       fields = {
         chain = quote source.fullchainFile;
         key = quote source.keyFile;
-        roots = quote tls.trustBundleFile;
+        roots = optionalString tls.trustBundleFile;
       };
     in
     if source == null then "None" else "Some(${struct "Certificate" fields})";
   action =
-    r:
+    path: matcher: r:
     if r.proxyTo != null then
       struct "Action::Proxy" {
         pool = poolIds.${r.proxyTo};
-        strip = boolToString r.stripPrefix;
-        rewrite = optionalString r.rewritePath;
+        path =
+          if r.rewritePath != null && r.rewritePath != "" then "ProxyPath::Rewrite(${quote r.rewritePath})"
+          else if r.stripPrefix && path != "/" && matcher != "RouteMatch::Regex" then "ProxyPath::strip(${quote path})"
+          else "ProxyPath::Preserve";
       }
     else if r.returnStatus != null then
       "Action::Return(${toString r.returnStatus})"
@@ -142,7 +144,7 @@ let
         struct "FileAction" {
           root = quote r.file.root;
           relative = quote r.file.relative;
-          download_name = quote r.file.downloadNameParameter;
+          download_name = optionalString r.file.downloadNameParameter;
         }
       })";
   route =
@@ -150,7 +152,7 @@ let
     struct "Route" {
       inherit matcher;
       path = quote path;
-      action = action r;
+      action = action path matcher r;
       websocket = boolToString r.websocket;
       policy =
         let
@@ -169,7 +171,11 @@ let
       req_headers = headers r.requestHeaders;
       res_headers = headers r.responseHeaders;
       cross = boolToString r.rejectCrossSite;
-      origin_policy = quote r.originPolicy;
+      origin_policy = {
+        default = "OriginPolicy::Default";
+        same-origin = "OriginPolicy::SameOrigin";
+        same-origin-or-absent = "OriginPolicy::SameOriginOrAbsent";
+      }.${r.originPolicy};
       max_body = toString r.maxBodyBytes;
       strict_cookies = boolToString r.strictCookies;
       api = boolToString (r.unauthenticated == "status401");
@@ -205,11 +211,12 @@ let
       credential = quote ("oidc-" + name);
       scopes = strings p.scopes;
       groups_claim = quote p.groupsClaim;
-      signing_algorithm = quote p.signingAlgorithm;
-      callback_origin = quote (
-        if p.sharedCallback == null then "" else cfg.virtualHosts.${p.sharedCallback.host}.publicOrigin
-      );
-      callback_path = quote (if p.sharedCallback == null then "" else p.sharedCallback.path);
+      signing_algorithm = "SigningAlgorithm::${p.signingAlgorithm}";
+      callback = if p.sharedCallback == null then "None" else
+        "Some(${struct "SharedCallback" {
+          origin = quote cfg.virtualHosts.${p.sharedCallback.host}.publicOrigin;
+          path = quote p.sharedCallback.path;
+        }})";
     };
   policy =
     name: p:

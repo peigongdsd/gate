@@ -232,7 +232,7 @@ impl Gateway {
                 let Some(b) = one_cookie(&req.headers, auth::BROWSER) else {
                     return reply(s, 400, &[], "").await;
                 };
-                let (state, code) = if p.callback_origin.is_empty() {
+                let (state, code) = if p.callback.is_none() {
                     let (Some(state), Some(code)) = (param(q, "state"), param(q, "code")) else {
                         return reply(s, 400, &[], "").await;
                     };
@@ -444,8 +444,8 @@ impl ProxyHttp for Gateway {
             && headers
                 .get("sec-fetch-site")
                 .is_some_and(|v| v == "cross-site"))
-            || (r.origin_policy == "same-origin" && origin != Some(h.origin))
-            || (r.origin_policy == "same-origin-or-absent"
+            || (r.origin_policy == OriginPolicy::SameOrigin && origin != Some(h.origin))
+            || (r.origin_policy == OriginPolicy::SameOriginOrAbsent
                 && origin.is_some()
                 && origin != Some(h.origin))
         {
@@ -460,8 +460,12 @@ impl ProxyHttp for Gateway {
             return reply(s, 413, &[], "").await;
         }
         let signed = self.rules.signed(r, &path, req.uri.query().unwrap_or(""));
-        if signed != 200 {
-            return reply(s, signed, &[], "").await;
+        if let Err(reason) = signed {
+            let status = match reason {
+                crate::routes::SignedLinkError::Invalid => 403,
+                crate::routes::SignedLinkError::Expired => 410,
+            };
+            return reply(s, status, &[], "").await;
         }
         ctx.ws = headers.contains_key("upgrade");
         if ctx.ws
@@ -579,7 +583,7 @@ impl ProxyHttp for Gateway {
                     {
                         return reply(s, 403, &[], "").await;
                     }
-                    if r.origin_policy == "default"
+                    if r.origin_policy == OriginPolicy::Default
                         && (ctx.ws || (!safe && req.method != "OPTIONS"))
                         && headers.get("origin").and_then(|v| v.to_str().ok()) != Some(h.origin)
                     {
@@ -591,7 +595,7 @@ impl ProxyHttp for Gateway {
                 }
             }
         }
-        let (pool, strip, rewrite) = match &r.action {
+        let (pool, transform) = match &r.action {
             Action::File(file) => {
                 let relative = crate::routes::expand(file.relative, &caps, &path);
                 return crate::routes::file(s, file, r.res_headers, relative).await;
@@ -608,30 +612,19 @@ impl ProxyHttp for Gateway {
                 return reply(s, *status, &[("location", &url)], "").await;
             }
             Action::Return(status) => return reply(s, *status, r.res_headers, "").await,
-            Action::Proxy {
-                pool,
-                strip,
-                rewrite,
-            } => (*pool, *strip, *rewrite),
+            Action::Proxy { pool, path } => (*pool, *path),
         };
-        let mut forward = path.as_str();
-        if strip && r.path != "/" {
-            // The DFA matches the percent-encoded spelling of literal paths.
-            let prefix: std::borrow::Cow<'_, str> =
-                percent_encoding::utf8_percent_encode(r.path, percent_encoding::CONTROLS).into();
-            forward = forward.strip_prefix(prefix.as_ref()).unwrap_or(forward);
-            if forward.is_empty() {
-                forward = "/"
+        let rewritten = match transform {
+            ProxyPath::Preserve => path.clone(),
+            ProxyPath::Strip(len) => {
+                let rest = path.get(len..).ok_or_else(invalid)?;
+                if rest.starts_with('/') {
+                    rest.to_owned()
+                } else {
+                    format!("/{rest}")
+                }
             }
-        }
-        let rewritten = if rewrite.is_empty() {
-            if forward.starts_with('/') {
-                forward.to_owned()
-            } else {
-                format!("/{forward}")
-            }
-        } else {
-            crate::routes::expand(rewrite, &caps, &path)
+            ProxyPath::Rewrite(template) => crate::routes::expand(template, &caps, &path),
         };
         let Some(rewritten) = canon(&rewritten) else {
             return reply(s, 400, &[], "").await;
@@ -685,7 +678,7 @@ impl ProxyHttp for Gateway {
                     .as_mut()
                     .and_then(VecDeque::pop_front)
                     .ok_or_else(unavailable)?;
-                HttpPeer::new(addr, !u.sni.is_empty(), u.sni.into())
+                HttpPeer::new(addr, u.sni.is_some(), u.sni.unwrap_or_default().into())
             }
         };
         peer.group_key = index as u64 + 1;
@@ -816,20 +809,13 @@ impl ProxyHttp for Gateway {
         req.insert_header("x-forwarded-port", ctx.port.to_string())?;
         req.insert_header("x-forwarded-server", self.rules.hostname.clone())?;
         let authority = SITE.pools[ctx.pool.ok_or_else(invalid)?.0].authority;
-        req.insert_header(
-            "host",
-            if authority.is_empty() {
-                &ctx.authority
-            } else {
-                authority
-            },
-        )?;
+        req.insert_header("host", authority.unwrap_or(&ctx.authority))?;
         if let Some(r) = ctx.route() {
             for &k in r.drop_headers {
                 req.remove_header(k);
             }
-            if !r.origin_up.is_empty() && req.headers.contains_key("origin") {
-                req.insert_header("origin", r.origin_up)?;
+            if let Some(origin) = r.origin_up.filter(|_| req.headers.contains_key("origin")) {
+                req.insert_header("origin", origin)?;
             }
             for &(k, v) in r.req_headers {
                 if v.is_empty() {
