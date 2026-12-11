@@ -40,18 +40,17 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 fn binding(h: &Host, p: &Provider) -> String {
-    let legacy = format!(
-        "{}\n{}\n{}\n{}\n{:?}",
-        h.origin, p.issuer, p.client, p.groups_claim, p.scopes
-    );
-    if p.signing_algorithm == "RS256" && p.callback_origin.is_empty() {
-        hash(&legacy)
-    } else {
-        hash(&format!(
-            "{legacy}\n{}\n{}{}",
-            p.signing_algorithm, p.callback_origin, p.callback_path
-        ))
-    }
+    hash(&format!(
+        "{}\n{}\n{}\n{}\n{:?}\n{}\n{}{}",
+        h.origin,
+        p.issuer,
+        p.client,
+        p.groups_claim,
+        p.scopes,
+        p.signing_algorithm,
+        p.callback_origin,
+        p.callback_path
+    ))
 }
 fn redirect_uri(h: &Host, p: &Provider) -> Result<RedirectUrl> {
     Ok(RedirectUrl::new(if p.callback_origin.is_empty() {
@@ -65,8 +64,6 @@ pub struct Identity {
     pub issuer: String,
     pub subject: String,
     pub groups: Vec<String>,
-    pub email: Option<String>,
-    pub username: Option<String>,
     pub csrf: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -263,11 +260,6 @@ impl Auth {
             subject: claims.subject().to_string(),
             issuer: p.issuer.into(),
             groups,
-            email: claims
-                .email()
-                .filter(|_| claims.email_verified() == Some(true))
-                .map(|v| v.to_string()),
-            username: claims.preferred_username().map(|v| v.to_string()),
             csrf: random(),
         };
         let sid = random();

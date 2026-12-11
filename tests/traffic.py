@@ -163,7 +163,9 @@ c, r = get(
 legacy = json.load(r)
 assert (
     r.status == 200
-    and legacy["user"] == "test-user"
+    and legacy["subject"] == "test-user"
+    and legacy["issuer"] == "legacy"
+    and legacy["user"] is None and legacy["email"] is None
     and legacy["authorization"] == "App fixture"
     and "renewed=yes" in r.getheader("Set-Cookie")
 )

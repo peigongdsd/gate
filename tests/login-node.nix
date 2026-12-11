@@ -93,9 +93,7 @@
     };
     accessPolicies.shared = {
       provider = "shared";
-      legacyIdentityHeaders = true;
-      legacyUserClaim = "sub";
-      legacyEmailClaim = "preferred_username";
+      passIdentity = true;
     };
     virtualHosts."central.test" = {
       access = "public";
@@ -126,7 +124,7 @@
     };
     accessPolicies.legacy = {
       forwardAuth.checkUrl = "http://127.0.0.1:8100/oauth2/auth";
-      legacyIdentityHeaders = true;
+      passIdentity = true;
     };
     virtualHosts."legacy.test" = {
       serverAliases = [ "alias.test" ];

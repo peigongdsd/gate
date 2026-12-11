@@ -86,11 +86,11 @@ services.gate.oidc.providers.company = {
 };
 ```
 
-For a native policy with `legacyIdentityHeaders = true`, the default user header carries the preferred username (falling back to the subject), and the email header carries only a verified email. Choose `legacyUserClaim = "sub"` to send the stable subject. For a backend that historically expects a signed account name in its email header, set `legacyEmailClaim = "preferred_username"`. This field then denotes an account name.
+When upgrading from 0.1, remove `legacyIdentityHeaders`, `legacyUserClaim` and `legacyEmailClaim`. Set `passIdentity = true` for applications that need identity, and configure them to use `X-Gate-Issuer` and `X-Gate-Subject` together. Gate no longer supplies user or email aliases. RS256 sites using the default callback require a fresh login after the upgrade.
 
 Register `https://login.example.net/oauth2/callback` with the provider. The callback host can return 404 for its other paths. Gate returns a single-use ticket to the initiating application's canonical origin. That origin checks its browser cookie before Gate exchanges the authorization code and creates the local session. An existing provider SSO session can carry a user through subsequent application logins.
 
-To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth.checkUrl` pointing at its internal auth endpoint and `forwardAuth.loginPath` pointing at the local sign-in route. An optional `forwardAuth.unixSocket` selects a Unix transport. A 2xx check admits the request. A 401 starts login on eligible routes and a 403 denies access. `legacyIdentityHeaders` enables the user/email headers for applications that consume them. A protected route can set `passAuthorization = true` when an authenticated application also expects its own authorization header. The auth check itself receives the session cookies. Grant socket access via `services.gate.supplementaryGroups`.
+To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth.checkUrl` pointing at its internal auth endpoint and `forwardAuth.loginPath` pointing at the local sign-in route. An optional `forwardAuth.unixSocket` selects a Unix transport. A 2xx check admits the request. A 401 starts login on eligible routes and a 403 denies access. With `passIdentity`, the policy name is the issuer and the returned user is the subject. A protected route can set `passAuthorization = true` when an authenticated application also expects its own authorization header. The auth check itself receives the session cookies. Grant socket access via `services.gate.supplementaryGroups`.
 
 ## Routing and qualification
 

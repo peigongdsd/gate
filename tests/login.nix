@@ -47,7 +47,9 @@ pkgs.testers.runNixOSTest {
     assert edge.succeed(c + shlex.quote(original)) == "verified-operator"
     import json
     identity = json.loads(edge.succeed(c + shared + "/inspect"))
-    assert (identity["user"], identity["email"]) == ("verified-operator", "fixture-user")
+    assert identity["subject"] == "verified-operator"
+    assert identity["issuer"] == "https://id.test:9445/oauth2/openid/gate"
+    assert identity["user"] is None and identity["email"] is None
     # Pin only the test leaf for the browser's local fixture PKI.
     pin = edge.succeed("openssl x509 -in /run/fixture/server.pem -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64 -w0").strip()
     page = edge.succeed("chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --disable-background-networking --user-data-dir=/tmp/gate-browser --ignore-certificate-errors-spki-list=" + pin + " --dump-dom " + base + "/ 2>/tmp/browser.log", timeout=90)

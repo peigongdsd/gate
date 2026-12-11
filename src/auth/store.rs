@@ -273,8 +273,6 @@ mod tests {
         let user = Identity {
             subject: "operator".into(),
             issuer: "demo".into(),
-            username: None,
-            email: None,
             groups: vec![],
             csrf: "fixture".into(),
         };

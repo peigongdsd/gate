@@ -351,10 +351,6 @@ let
       (rule (
         n != "public"
         && (
-          (p.legacyUserClaim == "preferred_username" && p.legacyEmailClaim == "email")
-          || (p.legacyIdentityHeaders && p.forwardAuth == null)
-        )
-        && (
           if p.forwardAuth != null then
             p.provider == ""
             && p.requireAnyGroup == [ ]
@@ -523,19 +519,6 @@ in
               "Delegate authentication to an external HTTP service. A successful 2xx check admits the request.";
           requireAnyGroup = list "Allow a native OIDC user who belongs to at least one listed group. Empty accepts any authenticated user.";
           passIdentity = flag "Send X-Gate-Issuer and X-Gate-Subject to the upstream. With forwardAuth these identify the policy and the returned user.";
-          legacyIdentityHeaders = flag "Also send X-User, X-Email and their X-Forwarded variants when available. This enables the Gate identity headers too.";
-          legacyUserClaim =
-            opt
-              (types.enum [
-                "sub"
-                "preferred_username"
-              ])
-              "preferred_username"
-              "OIDC claim for the legacy user headers. A missing preferred username falls back to the subject.";
-          legacyEmailClaim = opt (types.enum [
-            "email"
-            "preferred_username"
-          ]) "email" "Use the verified email or the preferred username for the legacy email headers.";
         }
         "Named rules referenced by host or route access. The name `public` is reserved for anonymous access.";
   };
