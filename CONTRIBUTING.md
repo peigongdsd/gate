@@ -18,6 +18,7 @@ For a quicker iteration, build a single check, for example
 | `render` | Nix option descriptions, invalid declarations, fixed redirect origins, systemd restrictions, credential delivery, generated Rust values and typed references |
 | `service` | Shared workers, listener isolation, shutdown and bind failure recovery, table handoffs and captures, ordered fallback, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
 | `login` | Private directory permissions, browser login, concurrent OIDC callbacks, independent sessions and logout across restart, policy enforcement, TLS resumption, concurrent aliases, file ranges, caching and streaming. Checks query preservation and upload limits over HTTP/1.1, HTTP/2 and HTTP/3 |
+| `tailscale` | Interface isolation on a shared port, late device creation and replacement, HTTP/1.1 through HTTP/3, independent certificate retrieval and rotation using the Tailscale CLI and a local API fixture |
 | `dns01` | Wildcard issuance, renewal with an open connection and recovery from an invalid replacement |
 
 For a quick compiler check, run `cargo test --locked -p gate-codegen`.

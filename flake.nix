@@ -48,6 +48,10 @@
           pkgs = nixpkgs.legacyPackages.${system};
           module = self.nixosModules.gate;
         };
+        tailscale = import ./tests/tailscale.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          module = self.nixosModules.gate;
+        };
         service = import ./tests/service.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           module = self.nixosModules.gate;

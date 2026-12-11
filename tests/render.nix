@@ -80,7 +80,54 @@ let
   undocumented = map (o: o.name) (
     builtins.filter (o: (o.description or null) == null || o.description == "") options
   );
+  node = "node.tailnet.ts.net";
+  tailnet = {
+    services.tailscale = { enable = true; interfaceName = "ts-alt"; };
+    services.gate = {
+      listeners.edge.interfaces = [ "wan0" "lan0" ];
+      listeners.private = {
+        transport = "tailscale";
+        protocol = "https";
+        port = 8443;
+        http3 = true;
+        openFirewall = true;
+      };
+      virtualHosts.${node} = {
+        publicOrigin = "https://${node}:8443";
+        listeners = [ "private" ];
+        access = "public";
+        tls.tailscale = true;
+        locations."/".returnStatus = 204;
+      };
+    };
+  };
+  certOnly = {
+    services.gate.virtualHosts.${node} = tailnet.services.gate.virtualHosts.${node} // {
+      listeners = [ "edge" ];
+    };
+  };
+  tailConfig = (evaluate tailnet).config;
+  change = lib.recursiveUpdate tailnet;
   invalid = [
+    certOnly
+    (change { services.tailscale.enable = false; })
+    (change { services.tailscale.interfaceName = "userspace-networking"; })
+    (change { services.tailscale.interfaceName = "ts0,ts1"; })
+    (change { services.tailscale.extraDaemonFlags = [ "--tun=ts0" ]; })
+    (change { services.gate.listeners.private.interfaces = [ "wan0" ]; })
+    (change { services.gate.listeners.private.addresses = [ "127.0.0.1" ]; })
+    (change { services.gate.listeners.edge.interfaces = [ ]; })
+    (change { services.gate.listeners.edge.interfaces = [ "wan0" "ts-alt" ]; })
+    (change { services.gate.listeners.edge.interfaces = [ "wan0" "wan0" ]; })
+    (change { services.gate.listeners.edge.interfaces = [ "" ]; })
+    (change { services.gate.virtualHosts.${node}.serverAliases = [ "other.tailnet.ts.net" ]; })
+    (change { services.gate.virtualHosts.${node}.tls.files = host.tls.files; })
+    (change { services.gate.virtualHosts.${node}.tls.tailscale = false; })
+    (change {
+      services.gate.virtualHosts."node.example.test" = tailnet.services.gate.virtualHosts.${node} // {
+        publicOrigin = "https://node.example.test:8443";
+      };
+    })
     { services.gate.listeners.edge.addresses = [ "0.0.0.0" ]; }
     { services.gate.virtualHosts."render.test".serverAliases = [ "alias.test" ]; }
     { services.gate.virtualHosts."render.test".listeners = [ "missing" ]; }
@@ -167,6 +214,21 @@ let
     }
   '';
 in
+# Certificate acquisition and transport can each be used on their own.
+assert valid (lib.recursiveUpdate certOnly { services.tailscale.enable = true; });
+assert valid (change {
+  services.gate.virtualHosts.${node}.tls = { tailscale = false; files = host.tls.files; };
+});
+assert valid tailnet;
+assert tailConfig.services.tailscale.permitCertUid == "gate";
+assert tailConfig.networking.firewall.interfaces.ts-alt.allowedTCPPorts == [ 8443 ];
+assert tailConfig.networking.firewall.interfaces.ts-alt.allowedUDPPorts == [ 8443 ];
+assert !(builtins.elem 8443 tailConfig.networking.firewall.allowedTCPPorts);
+assert !(builtins.elem 8443 tailConfig.networking.firewall.allowedUDPPorts);
+assert tailConfig.systemd.timers ? "gate-tailscale-certs@${node}";
+assert tailConfig.systemd.services."gate-tailscale-certs@${node}".serviceConfig.User == "gate";
+assert !(fixture.systemd.services ? "gate-tailscale-certs@${node}");
+assert fixture.services.tailscale.permitCertUid == null;
 # The fixture only listens on 8443. It needs no privileged port capability.
 assert service.User == "gate" && service.Group == "gate";
 assert service.NoNewPrivileges && service.PrivateTmp && service.ProtectHome;
@@ -184,6 +246,8 @@ assert builtins.all (
 assert !(builtins.tryEval (rust.string "line\nbreak")).success;
 assert builtins.getContext (rust.string (toString asset)) == builtins.getContext (toString asset);
 pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+  grep -F 'Scope::Overlay("ts-alt")' ${tailConfig.system.build.gateSource}
+  grep -F '/var/lib/gate-tailscale/${node}/fullchain.pem' ${tailConfig.system.build.gateSource}
   rustc --edition=2021 --crate-name render_test ${test} -o render-test
   ./render-test
   touch "$out"
