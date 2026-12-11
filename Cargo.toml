@@ -48,3 +48,9 @@ mime_guess = "2"
 socket2 = "0.6"
 percent-encoding = "2"
 httparse = "1"
+
+[workspace]
+members = ["gate-codegen"]
+
+[build-dependencies]
+gate-codegen = { path = "gate-codegen" }

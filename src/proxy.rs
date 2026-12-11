@@ -401,7 +401,11 @@ impl ProxyHttp for Gateway {
                 None => reply(s, 404, &[], "").await,
             };
         }
-        let Some((route, caps)) = routes.select(&path) else {
+        let Some((route, caps)) = routes.select(&path).map_err(|e| {
+            log::error!("route selection for {}: {e}", h.name);
+            pingora::Error::new(ErrorType::InternalError)
+        })?
+        else {
             return reply(s, 404, &[], "").await;
         };
         ctx.route = Some(route);

@@ -14,11 +14,16 @@ For a quicker iteration, build a single check, for example
 
 | Check | What it exercises |
 | --- | --- |
-| `gate` | Release build and Rust unit tests, including radix tree comparisons against a linear matcher, session persistence and upstream selection |
+| `gate` | Release build, radix and generated selector comparisons against independent matchers, compiler limits, session persistence and upstream selection |
 | `render` | Nix option descriptions, invalid listener, TLS, route, upstream and OIDC declarations, generated Rust values and typed references |
-| `service` | Shared workers, listener isolation, shutdown and bind failure recovery, routing, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
+| `service` | Shared workers, listener isolation, shutdown and bind failure recovery, table handoffs and captures, ordered fallback, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
 | `login` | Browser login, concurrent OIDC callbacks, independent sessions and logout across restart, policy enforcement, TLS resumption, concurrent aliases, file ranges and caching, streaming and upload limits over HTTP/1.1, HTTP/2 and HTTP/3 |
 | `dns01` | Wildcard issuance, renewal with an open connection and recovery from an invalid replacement |
+
+For a quick compiler check, run `cargo test --locked -p gate-codegen`.
+It compiles and runs the Rust emitted for the same routes in native, hybrid
+and table modes, then compares each result with the reference matcher.
+Use `cargo test --locked --workspace` for both Rust crates.
 
 The VM tests use local fixtures. No production certificates, DNS credentials or
 identity provider accounts are needed. Nix can reuse successful check outputs

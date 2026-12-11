@@ -1114,6 +1114,7 @@ dependencies = [
  "env_logger",
  "form_urlencoded",
  "futures-util",
+ "gate-codegen",
  "h3",
  "h3-quinn",
  "http",
@@ -1144,6 +1145,14 @@ dependencies = [
  "tokio",
  "url",
  "x509-parser",
+]
+
+[[package]]
+name = "gate-codegen"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "regex-syntax",
 ]
 
 [[package]]

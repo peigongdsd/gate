@@ -22,7 +22,7 @@ impl Rules {
         let mut v = Self {
             hostname: http::HeaderValue::from_str(hostname.trim())?,
             external: Default::default(),
-            routing: Routing::new(&SITE)?,
+            routing: Routing::new()?,
             secrets: Default::default(),
             cas: Default::default(),
         };

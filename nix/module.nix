@@ -95,6 +95,21 @@ let
     dropRequestHeaders = list "Header names to remove before applying upstreamOrigin and requestHeaders.";
     upstreamOrigin = optionalText "Replace an existing Origin header when forwarding to the backend. Empty leaves it unchanged.";
   };
+  validPath =
+    p:
+      lib.hasPrefix "/" p
+      && !(lib.hasInfix "?" p)
+      && !(lib.hasInfix "%" p)
+      && !(lib.hasInfix "//" p)
+      && !(lib.hasInfix "\\" p)
+      && !(builtins.any (
+        s:
+        builtins.elem s [
+          "."
+          ".."
+          "_gate"
+        ]
+      ) (lib.splitString "/" p));
   hosts = builtins.attrValues cfg.virtualHosts;
   acme = config.security.acme.certs;
   used = h: r: if r.access == null then h.access else r.access;
@@ -179,6 +194,15 @@ let
     in
     [
       (rule (
+        builtins.all (
+          p:
+          validPath p
+          && (p == "/" || !lib.hasSuffix "/" p)
+          && builtins.match "[!-~]+" p != null
+          && !lib.hasInfix "#" p
+        ) h.routing.tablePrefixes
+      ) "virtualHosts.${n}.routing.tablePrefixes requires ASCII segment paths without a trailing slash, or /")
+      (rule (
         builtins.all hostName ([ n ] ++ h.serverAliases)
         && builtins.match ("(http|https)://" + lib.escapeRegex n + "(:[0-9]+)?") h.publicOrigin != null
       ) "virtualHosts.${n}.publicOrigin or hostname invalid")
@@ -230,22 +254,7 @@ let
     ]) ((builtins.attrValues h.locations) ++ h.patterns)
     ++ mapRules h.locations (
       p: r: [
-        (rule (
-          lib.hasPrefix "/" p
-          && !(lib.hasPrefix "//" p)
-          && !(lib.hasInfix "?" p)
-          && !(lib.hasInfix "%" p)
-          && !(lib.hasInfix "//" p)
-          && !(lib.hasInfix "\\" p)
-          && !(builtins.any (
-            s:
-            builtins.elem s [
-              "."
-              ".."
-              "_gate"
-            ]
-          ) (lib.splitString "/" p))
-        ) "virtualHosts.${n}.locations.${p} invalid path")
+        (rule (validPath p) "virtualHosts.${n}.locations.${p} invalid path")
         (rule (allowedPolicy (used h r)) "virtualHosts.${n}.locations.${p}.access unknown")
       ]
     )
@@ -403,6 +412,7 @@ in
             readGroup = optionalText "Group that grants the Gate service read access to the certificate and private key.";
           })) null "Explicit certificate and key files for HTTPS when using an external certificate manager.";
           tls.trustBundleFile = text "PEM trust roots for validating this host's certificate at load time. Empty uses system roots.";
+          routing.tablePrefixes = list "Compile these path subtrees as DFA tables. / selects the whole host. /api covers /api and its descendants, never /apiary. No location declaration is required. Leave empty for native regex routing and literal-only radix trees. Explicit requests must compile successfully.";
           locations = collection routeOpts "Routes keyed by literal path. Gate tries exact matches, then patterns, then the longest matching segment prefix.";
           patterns =
             opt

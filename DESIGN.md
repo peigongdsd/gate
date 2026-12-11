@@ -18,6 +18,7 @@ A NixOS configuration chooses the listeners, applications and access policies of
 | Render configuration as data | [Site renderer](nix/render.nix) and [Rust syntax helpers](nix/rust.nix) | Attribute sets render in key order. Lists retain declaration order. Configuration strings pass through one Rust literal encoder that preserves Nix store references. |
 | Define the compiled representation | [Rust model](src/model.rs) | Enum variants carry the data for a match, an action, or an authentication backend. The compiler checks the handlers and the CLI inventory against these variants. |
 | Index literal paths | [Path index](src/index.rs) | Rust builds one compressed radix tree per virtual host during constant evaluation. Its nodes refer to the original path bytes and host-local route IDs. |
+| Compile paths | [Build script](build.rs) and [route compiler](gate-codegen/src/lib.rs) | Cargo reads the same typed site as the binary and generates Rust selectors. Each selector returns a host-local route ID or a miss. |
 | Prepare runtime values | [Routing](src/routing.rs) | Gate parses networks and origins, prepares HTTP/3 advertisements and compiles ordered regexes once before serving requests. |
 
 Nix emits each named table in key order and resolves references to typed IDs in that table. Each listener maps canonical hostnames and aliases to host IDs. Shared callback paths map to provider IDs within their host. IDs can change between builds, so Gate keeps them out of persistent session records.
@@ -25,6 +26,69 @@ Nix emits each named table in key order and resolves references to typed IDs in 
 Each host's literal paths appear in byte order, followed by regexes in declaration order. The Rust compiler checks this invariant and builds the literal index from those same route declarations. No serialized copy or runtime tree builder is needed. The configured package runs Cargo tests against the generated site, so invalid origins, regexes, client networks, header declarations and forward-auth URLs can fail the build with deployment credentials still offline.
 
 At startup, workers share the compiled tables and the runtime values prepared from them. The daemon also opens the credentials, certificate files and redb state that belong to the deployment. The renderer check compiles a synthetic site and reads its Rust values back, including Unicode, literal backslashes, capture substitutions and a referenced store file.
+
+## Compiling paths
+
+The selection rule is the same for every host. Ignore a route if any of its
+`excludePrefix` strings matches the beginning of the full normalized path.
+An eligible exact location wins, followed by the first matching pattern in
+declaration order, then the longest eligible segment prefix. A prefix ending
+in a slash requires that slash. For example, `/docs` matches `/docs/pages`
+and skips `/docs-extra`. If `/docs/pages/` excludes `/docs/pages/raw`, the
+parent `/docs` can still win for `/docs/pages/raw/file`.
+
+With the default `routing.tablePrefixes = [ ];`, a literal-only host uses
+its radix tree. For a host with patterns, Gate compiles all locations,
+patterns and exclusions together into a deterministic finite automaton
+(DFA). It emits native Rust branches by default. To move selected subtrees
+into a compact transition table, set one option on the host.
+
+```nix
+services.gate.virtualHosts."app.example.net".routing.tablePrefixes = [
+  "/ap"
+  "/assets"
+];
+```
+
+These hints need no corresponding location. They create no routes and
+change no policies. Use canonical ASCII paths without a trailing slash.
+`[ "/" ]` selects a table for the whole host. Child hints under an existing
+hint and duplicate entries have no further effect.
+
+| Request path | With the hints above |
+| --- | --- |
+| `/ap` | Return the answer already known at this boundary. |
+| `/ap/`, `/ap/x` | Continue in the table after consuming `/ap/`. |
+| `/api`, `/api/x`, `/ap-1` | Keep executing native branches. |
+| `/assets/x` | Enter the same table at the row reached through `/assets/`. |
+
+The [compiler](gate-codegen/src/automaton.rs) lowers the parsed expressions
+to a Thompson NFA, then computes reachable sets of active states. At each
+boundary it evaluates end assertions separately and records the winning
+route if input stops there. This lets a later byte invalidate an exact
+match without losing a parent prefix or a partially matched pattern.
+Minimization groups states by both their answer and their transitions.
+
+The [splitter](gate-codegen/src/plan.rs) pairs each state with progress
+through a trie of the requested prefixes. Two paths can share a minimized
+state and still need different code. At a handoff the table starts in the
+state already reached by the entire path so far. The compiler verifies
+that minimization and splitting preserve the initial state, every
+end-of-input answer and every ASCII transition under the corresponding
+state maps. Both [emitters](gate-codegen/src/emit.rs) use that checked graph.
+
+The selected route still owns the action and access policy. When its
+template uses a dollar expansion, Gate extracts captures with the winning
+regex on the complete path. If that match fails, the request fails instead
+of moving to a lower-priority route.
+
+`gate describe` reports `radix`, `native`, `hybrid`, `table` or `ordered`
+for each host. Non-ASCII input always uses the original radix and ordered
+regex matcher. Unsupported assertions such as word boundaries, or a
+compiler limit such as 4,096 DFA states or 4 MiB of generated Rust per
+host, retain the complete original matcher with a build warning. An
+explicit table request in that situation fails the build. Invalid regexes
+also fail the configured package build.
 
 ## Concurrency
 
@@ -39,8 +103,6 @@ Ingress reports all child socket addresses to Pingora and passes the inherited s
 TCP accepts HTTP/1.1 and negotiates HTTP/2 over TLS. An optional UDP endpoint accepts HTTP/3. QUIC verifies request authority against SNI and passes the request with its observed client address over a private listener-specific Unix socket. Both transports use Pingora's routing and authorization hooks.
 
 TCP certificate selection, request authority and plaintext redirects use the receiving listener's hostname index. A TLS handshake records the name the client used, its canonical public port and the listener's HTTP/3 advertisement. An alias can therefore belong to different hosts on disjoint listeners. Gate checks the request authority and port, then normalizes the path before matching. Shared OIDC callbacks and reserved Gate endpoints are handled before application routing.
-
-One tree walk returns an eligible exact match, a provisional prefix, or a miss. An exact match wins immediately. Otherwise Gate tries the regexes in order and uses the saved prefix only if no regex matches. As the walk descends, it remembers the longest eligible segment prefix. For example, `/docs` matches `/docs/pages` but skips `/docs-extra`. A more specific `/docs/pages/` can exclude `/docs/pages/raw` and leave `/docs` as the fallback. Exclusions use the full normalized path.
 
 A route has one action. It can proxy to a named pool, serve a confined file, redirect, or send a local status. Routes inherit host access policy and can explicitly override it. Unknown hosts and unmatched paths are rejected. Headers from clients cannot supply a verified user identity or client IP.
 
@@ -66,7 +128,7 @@ OIDC client secrets and signed-link keys enter via systemd credentials. Certific
 
 ## Performance boundaries
 
-Gate uses binary search for hostnames on a listener and shared callback paths on a host. Pools, access policies, providers and parsed networks are addressed by ID. Literal lookup follows one path through contiguous arrays of nodes, with no per-request allocation. At a branch, consecutive next bytes allow direct indexing. Other branches use binary search among the children. Each edge consumes at least one byte. Exclusion checks and ordered regexes have separate costs, as do file reads, upstream requests and OIDC checks.
+Gate uses binary search for hostnames on a listener and shared callback paths on a host. Pools, access policies, providers and parsed networks are addressed by ID. The radix tree follows one path through contiguous arrays of nodes. A compiled DFA takes at most one transition per path byte, with no allocation or separate exclusion scan. Native branches trade instruction space for direct comparisons. Table lookups use a byte class and a row offset. Captures, the ASCII check, fallback matching and the selected action have their own costs.
 
 The following historical results cover the earlier move from linear scans to startup-built indexes, before compile-time radix trees. A loopback comparison against revision `61621d6` measured serial HTTP/1.1 requests to local status routes. Half hit a rotating exact route on the last host and half fell through to its 404 prefix. The client and single-worker server ran on separate cores with access logging disabled. Each value is the median of three runs of 6,800 requests after warm-up.
 

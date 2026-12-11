@@ -37,7 +37,10 @@ pkgs.testers.runNixOSTest {
         publicOrigin = "http://edge.test:8099";
         listeners = [ "test" ];
         access = "public";
+        # Neither /ap nor /ap/... needs a corresponding literal location.
+        routing.tablePrefixes = [ "/docs/special" "/ap" "/docs" ];
         locations."/".proxyTo = "app";
+        locations."/api".returnStatus = 410;
         locations."/docs" = { returnStatus = 410; };
         locations."/docs/api" = { returnStatus = 400; };
         locations."/docs/api/" = { returnStatus = 409; };
@@ -54,6 +57,7 @@ pkgs.testers.runNixOSTest {
         patterns = [
           { regex = "^/docs/special/([a-z]+)$"; redirect.target = "/first/$1"; }
           { regex = "^/docs/special/"; returnStatus = 409; }
+          { regex = "^/(ap|api)(/item)?$"; redirect.target = "/picked/$1$2"; }
         ];
         locations."/health" = {
           match = "exact";
@@ -69,7 +73,17 @@ pkgs.testers.runNixOSTest {
         publicOrigin = "http://patterns.test:8099";
         listeners = [ "test" ];
         access = "public";
+        routing.tablePrefixes = [ "/" ];
         patterns = [ { regex = "^/only$"; returnStatus = 204; } ];
+      };
+      virtualHosts."fallback.test" = {
+        publicOrigin = "http://fallback.test:8099";
+        listeners = [ "test" ];
+        access = "public";
+        patterns = [
+          { regex = "^/word\\b"; returnStatus = 204; }
+          { regex = "^/word"; returnStatus = 410; }
+        ];
       };
     };
     systemd.services.backend = {
@@ -84,6 +98,10 @@ pkgs.testers.runNixOSTest {
     pid = edge.succeed("systemctl show gate -p MainPID --value").strip()
     workers = edge.succeed(f"grep -hx 'Gate ingress' /proc/{pid}/task/*/comm")
     assert len(workers.splitlines()) == 2, workers
+    inventory = edge.succeed(f"/proc/{pid}/exe describe")
+    for host, mode in [("edge", "hybrid"), ("other", "radix"), ("patterns", "table"), ("fallback", "ordered")]:
+        assert f"host {host}.test http://{host}.test:" in inventory
+        assert inventory.split(f"host {host}.test ", 1)[1].splitlines()[1] == f"  routing {mode}", inventory
     edge.wait_for_open_port(8099)
     edge.wait_for_open_port(8100)
     base = "curl -sS --resolve edge.test:8099:127.0.0.1 http://edge.test:8099"
@@ -99,6 +117,14 @@ pkgs.testers.runNixOSTest {
     ]:
         assert edge.succeed(base + path + " -o /dev/null -w '%{http_code}'") == expected, path
     assert edge.succeed(base + "/docs/special/pass -o /dev/null -w '%{redirect_url}'") == "http://edge.test:8099/first/pass"
+    for path in ["/ap", "/ap/item", "/api", "/api/item"]:
+        redirect = edge.succeed(base + path + " -o /dev/null -w '%{redirect_url}'")
+        assert redirect == "http://edge.test:8099/picked" + path, redirect
+    assert edge.succeed(base + "/api/other -o /dev/null -w '%{http_code}'") == "410"
+    assert edge.succeed(base + "/ap/other -o /dev/null -w '%{http_code}'") == "404"
+    fallback = "curl -sS -H 'Host: fallback.test:8099' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099"
+    assert edge.succeed(fallback + "/word/one") == "204"
+    assert edge.succeed(fallback + "/words") == "410"
     patterns = "curl -sS -H 'Host: PATTERNS.test:8099' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099"
     assert edge.succeed(patterns + "/only") == "204"
     assert edge.succeed(patterns + "/health") == "404"

@@ -40,6 +40,7 @@ pub struct Host {
     pub redirect_unsafe: bool,
     pub redirect_status: u16,
     pub routes: crate::index::Routes,
+    pub table_prefixes: &'static [Text],
     pub callbacks: &'static [(Text, ProviderId)],
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

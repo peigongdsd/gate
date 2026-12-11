@@ -182,6 +182,7 @@ let
       redirect_unsafe = boolToString h.redirectUnsafeMethods;
       redirect_status = toString h.httpRedirectStatus;
       certificate = certificate h.tls;
+      table_prefixes = strings (lib.unique h.routing.tablePrefixes);
       routes = "crate::index::routes!(${routes})";
     };
   provider =

@@ -9,6 +9,7 @@ let
     listeners = [ "edge" ];
     serverAliases = [ "z.test" "alias.test" ];
     access = "native";
+    routing.tablePrefixes = [ "/ap" "/ap" "/a/b" ];
     tls.files = {
       fullchainFile = "/run/example/chain";
       keyFile = "/run/example/key";
@@ -80,6 +81,11 @@ let
     { services.gate.virtualHosts."render.test".locations."/status".proxyTo = "first"; }
     { services.gate.virtualHosts."render.test".locations."/missing".proxyTo = "unknown"; }
     { services.gate.virtualHosts."render.test".locations."/bad//path".returnStatus = 204; }
+    { services.gate.virtualHosts."render.test".routing.tablePrefixes = [ "relative" ]; }
+    { services.gate.virtualHosts."render.test".routing.tablePrefixes = [ "/a/" ]; }
+    { services.gate.virtualHosts."render.test".routing.tablePrefixes = [ "/a/../b" ]; }
+    { services.gate.virtualHosts."render.test".routing.tablePrefixes = [ "/a%2Fb" ]; }
+    { services.gate.virtualHosts."render.test".routing.tablePrefixes = [ "/café" ]; }
     { services.gate.virtualHosts."render.test".locations."/proxy".dropRequestHeaders = [ "Host" ]; }
     { services.gate.upstreams.first.endpoints = [ { address = "localhost"; } ]; }
     { services.gate.upstreams.first.tls.serverName = "upstream.test"; }
@@ -108,6 +114,7 @@ let
     fn main() {
         let site = &site::SITE;
         let host = &site.hosts[0];
+        assert_eq!(host.table_prefixes, ["/ap", "/a/b"]);
         let routes = host.routes.all;
         let names = site.listeners[0].names;
         assert_eq!(names.iter().map(|p| p.0).collect::<Vec<_>>(), ["alias.test", "render.test", "z.test"]);

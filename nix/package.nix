@@ -14,6 +14,8 @@ let
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../build.rs
+      ../gate-codegen
       ../src
     ];
   };
@@ -37,6 +39,7 @@ gateCrane.buildPackage (
   common
   // {
     cargoArtifacts = gateCrane.buildDepsOnly common;
+    cargoTestExtraArgs = "--workspace";
     postPatch = lib.optionalString (site != null) "cp ${site} src/site.rs";
     meta.mainProgram = "gate";
     meta.license = lib.licenses.gpl3Only;

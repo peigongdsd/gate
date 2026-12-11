@@ -27,8 +27,9 @@ fn main() -> Result<()> {
             for l in SITE.listeners {
                 println!("listener {} {:?}", l.name, l.binds);
             }
-            for h in SITE.hosts {
+            for (i, h) in SITE.hosts.iter().enumerate() {
                 println!("host {} {}", h.name, h.origin);
+                println!("  routing {}", routing::backend(i));
                 for r in h.routes.all {
                     let action = match &r.action {
                         Action::Proxy { pool, .. } => format!("proxy {}", SITE.pools[pool.0].name),

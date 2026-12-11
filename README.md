@@ -49,8 +49,9 @@ Why stop at generating a configuration file?
 
 Cloudflare built Pingora as a Rust library, so we can build the proxy itself.
 Gate's Nix templates turn familiar options like `virtualHosts` and `locations`
-into typed Rust tables. Nix compiles those tables into a Pingora proxy tailored
-to your host.
+into typed Rust tables. When a host mixes literal paths and regular expressions,
+Gate can compile them into one Rust function that picks the winning route.
+Nix builds the result into a Pingora proxy tailored to your host.
 
 That puts your routes and access policies in the same NixOS generation as
 the services they belong to. Roll back the system and the previous proxy
@@ -166,7 +167,9 @@ nix build .#nixosConfigurations.web.config.system.build.gate
 ```
 
 To read the generated Rust tables directly, build
-`config.system.build.gateSource`.
+`config.system.build.gateSource`. The [routing design](DESIGN.md#compiling-paths)
+explains the modes in `gate describe` and how to use `routing.tablePrefixes`
+for selected subtrees.
 
 NixOS handles DNS-01 issuance and renewal through `security.acme`. Once
 the first certificate is ready, Gate can serve HTTPS. On renewal, the
