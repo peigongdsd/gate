@@ -1,0 +1,81 @@
+name: Gate CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          enable_kvm: true
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = 2
+            cores = 2
+
+      - name: Check KVM and disk space
+        run: |
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          df -h /nix
+          echo "deps=$(nix eval --raw --no-update-lock-file .#gate.cargoArtifacts.outPath)" >> "$GITHUB_ENV"
+
+      # Only cache the Crane dependency closure. VM results and site binaries
+      # must never be restored from a previous CI run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ runner.temp }}/gate-deps.nar
+          key: gate-v1-${{ env.deps }}
+
+      - name: Restore Rust dependencies
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          nix-store --import < "$RUNNER_TEMP/gate-deps.nar" > /dev/null
+          nix-store --check-validity "$deps"
+
+      - name: Run Rust, renderer and NixOS VM checks
+        run: nix flake check -L --no-update-lock-file --no-write-lock-file
+
+      - name: Benchmark in a fresh NixOS VM
+        run: |
+          bash tests/benchmark.sh | tee "$RUNNER_TEMP/benchmark.json"
+          jq -r '
+            "## Gate HTTP/2 benchmark",
+            "Medians across three rounds on a shared runner. Timing is informational.",
+            "",
+            "| Workload | Requests/s | p50 ms | p95 ms | p99 ms | CPU µs/request | RSS MiB |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            (("local", "proxy") as $w | .[$w].median |
+              "| \($w) | \(.req_s) | \(.p50_ms) | \(.p95_ms) | \(.p99_ms) | \(.gate_cpu_us_per_req) | \(.rss_after_mib) |"),
+            "",
+            "Peak cgroup memory was \(.gate_cgroup_peak_mib) MiB. Idle RSS went from \(.rss_idle_mib) to \(.rss_after_idle_mib) MiB."
+          ' "$RUNNER_TEMP/benchmark.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Export Rust dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          nix-store --query --requisites "$deps" > "$RUNNER_TEMP/closure"
+          mapfile -t paths < "$RUNNER_TEMP/closure"
+          nix-store --export "${paths[@]}" > "$RUNNER_TEMP/gate-deps.nar"
+          df -h /nix
