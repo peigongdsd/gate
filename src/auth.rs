@@ -39,6 +39,12 @@ fn now() -> i64 {
         .unwrap_or_default()
         .as_secs() as i64
 }
+// Do not forward library error chains, which can contain callback URLs.
+fn provider_failure(provider: &Provider, stage: Text, message: Text) -> anyhow::Error {
+    log::warn!(target: "gate::auth", "provider={} stage={stage} outcome=failed", provider.name);
+    anyhow::anyhow!(message)
+}
+
 fn binding(h: &Host, p: &Provider) -> String {
     let (origin, path) = p.callback.map_or(("", ""), |c| (c.origin, c.path));
     hash(&format!(
@@ -140,7 +146,7 @@ impl Auth {
         }
         let m = CoreProviderMetadata::discover_async(IssuerUrl::new(p.issuer.into())?, &self.http)
             .await
-            .map_err(|_| anyhow::anyhow!("issuer discovery unavailable"))?;
+            .map_err(|_| provider_failure(p, "discovery", "issuer discovery unavailable"))?;
         ensure!(
             m.authorization_endpoint().url().scheme() == "https"
                 && m.token_endpoint()
@@ -232,7 +238,7 @@ impl Auth {
             .set_pkce_verifier(PkceCodeVerifier::new(tx.verifier))
             .request_async(&self.http)
             .await
-            .map_err(|_| anyhow::anyhow!("code exchange failed"))?;
+            .map_err(|_| provider_failure(p, "exchange", "code exchange failed"))?;
         let token = tokens
             .extra_fields()
             .id_token()

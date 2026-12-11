@@ -1,3 +1,4 @@
+mod request;
 use crate::{
     auth::{self, Auth, Identity},
     model::*,
@@ -180,6 +181,30 @@ pub(crate) async fn reply(
     }
     Ok(true)
 }
+
+async fn unavailable(s: &mut Session, h: &Host, stage: &'static str) -> Result<bool> {
+    log::warn!(target: "gate::auth", "host={} stage={stage} outcome=unavailable", h.name);
+    reply(s, 503, &[], "").await
+}
+
+async fn rejected(s: &mut Session, h: &Host, stage: &'static str) -> Result<bool> {
+    log::info!(target: "gate::auth", "host={} stage={stage} outcome=rejected", h.name);
+    reply(s, 401, &[], "").await
+}
+
+fn application_cookies(headers: &HeaderMap) -> String {
+    cookies(headers)
+        .filter(|(k, _)| !k.starts_with("__Host-gate-"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn application_cookie(v: &&http::HeaderValue) -> bool {
+    v.to_str()
+        .is_ok_and(|s| !s.trim_start().starts_with("__Host-gate-"))
+}
+
 impl Gateway {
     pub fn new(
         listener: &'static Listener,
@@ -203,17 +228,14 @@ impl Gateway {
     }
     async fn login(&self, s: &mut Session, h: &Host, p: &Provider, target: String) -> Result<bool> {
         let b = one_cookie(&s.req_header().headers, auth::BROWSER);
-        match self
-            .auth
-            .as_ref()
-            .unwrap()
-            .start(h, p, target, b.as_deref())
-            .await
-        {
+        let Some(auth) = self.auth.as_ref() else {
+            return unavailable(s, h, "missing_auth").await;
+        };
+        match auth.start(h, p, target, b.as_deref()).await {
             Ok((url, cookie)) => {
                 reply(s, 302, &[("location", &url), ("set-cookie", &cookie)], "").await
             }
-            Err(_) => reply(s, 503, &[], "").await,
+            Err(_) => unavailable(s, h, "login_start").await,
         }
     }
     async fn auth_endpoint(
@@ -223,7 +245,9 @@ impl Gateway {
         p: &Provider,
         path: &str,
     ) -> Result<bool> {
-        let a = self.auth.as_ref().unwrap();
+        let Some(a) = self.auth.as_ref() else {
+            return unavailable(s, h, "missing_auth").await;
+        };
         let req = s.req_header();
         let q = req.uri.query().unwrap_or("");
         match (req.method.as_str(), path) {
@@ -247,7 +271,7 @@ impl Gateway {
                     Ok((url, cookie)) => {
                         reply(s, 303, &[("location", &url), ("set-cookie", &cookie)], "").await
                     }
-                    Err(_) => reply(s, 401, &[], "").await,
+                    Err(_) => rejected(s, h, "callback").await,
                 }
             }
             ("GET" | "POST", "/_gate/oidc/logout") => {
@@ -255,10 +279,22 @@ impl Gateway {
                 let me = match a.identity(h, p, Some(&sid)).await {
                     Ok(Some(i)) => i,
                     Ok(None) => return reply(s, 401, &[], "").await,
-                    Err(_) => return reply(s, 503, &[], "").await,
+                    Err(_) => return unavailable(s, h, "session_read").await,
                 };
                 if req.method == "GET" {
-                    return reply(s,200,&[("content-type","text/html; charset=utf-8"),("content-security-policy","default-src 'none'; form-action 'self'; frame-ancestors 'none'")],&format!("<form method=post><input type=hidden name=csrf value='{}'><button>Sign out</button></form>",me.csrf)).await;
+                    let html = format!(
+                        "<form method=post><input type=hidden name=csrf value='{}'>\
+                         <button>Sign out</button></form>",
+                        me.csrf
+                    );
+                    let headers = [
+                        ("content-type", "text/html; charset=utf-8"),
+                        (
+                            "content-security-policy",
+                            "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+                        ),
+                    ];
+                    return reply(s, 200, &headers, &html).await;
                 }
                 if req.headers.get("origin").and_then(|v| v.to_str().ok()) != Some(h.origin) {
                     return reply(s, 403, &[], "").await;
@@ -276,7 +312,7 @@ impl Gateway {
                     return reply(s, 403, &[], "").await;
                 }
                 if a.logout(&sid, &me, &csrf).await.is_err() {
-                    return reply(s, 503, &[], "").await;
+                    return unavailable(s, h, "logout").await;
                 }
                 reply(
                     s,
@@ -287,6 +323,16 @@ impl Gateway {
                 .await
             }
             _ => reply(s, 404, &[], "").await,
+        }
+    }
+    fn peer(&self, s: &Session) -> Option<std::net::IpAddr> {
+        if self.bridge {
+            s.req_header()
+                .headers
+                .get("x-gate-peer")
+                .and_then(|v| v.to_str().ok()?.parse().ok())
+        } else {
+            s.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip())
         }
     }
 }
@@ -320,320 +366,7 @@ impl ProxyHttp for Gateway {
         log::info!(target: "gate::access", "{} status={status}", self.request_summary(session,ctx));
     }
     async fn request_filter(&self, s: &mut Session, ctx: &mut Context) -> Result<bool> {
-        let req = s.req_header();
-        let headers = &req.headers;
-        if headers
-            .iter()
-            .map(|(k, v)| k.as_str().len() + v.len())
-            .sum::<usize>()
-            > 32768
-            || headers.len() > 100
-        {
-            return reply(s, 431, &[], "").await;
-        }
-        let host_header = headers.get("host").and_then(|x| x.to_str().ok());
-        let pseudo = req.uri.authority().map(|x| x.as_str());
-        if headers.get_all("host").iter().count() > 1
-            || pseudo
-                .zip(host_header)
-                .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
-        {
-            return reply(s, 400, &[], "").await;
-        }
-        let Some(authority) = pseudo
-            .or(host_header)
-            .and_then(|x| x.parse::<Authority>().ok())
-            .filter(|a| !a.as_str().contains('@'))
-        else {
-            return reply(s, 400, &[], "").await;
-        };
-        let bound = if self.listener.https && !self.bridge {
-            crate::tls::negotiated(s).filter(|h| h.name.eq_ignore_ascii_case(authority.host()))
-        } else {
-            self.hosts.find(authority.host())
-        };
-        let Some(bound) = bound else {
-            return reply(s, 421, &[], "").await;
-        };
-        let h = bound.host;
-        ctx.host = Some(bound.id);
-        let redirect_http = !self.listener.https && h.redirect_http;
-        let port = match authority.port_u16() {
-            Some(port) => port,
-            None if authority.as_str() == authority.host() => {
-                if self.listener.https {
-                    443
-                } else {
-                    80
-                }
-            }
-            None => return reply(s, 400, &[], "").await,
-        };
-        if redirect_http {
-            if s.server_addr()
-                .and_then(|x| x.as_inet())
-                .is_none_or(|a| a.port() != port)
-            {
-                return reply(s, 421, &[], "").await;
-            }
-        } else if port != bound.public_port {
-            return reply(s, 421, &[], "").await;
-        }
-        let Some(path) = canon(req.uri.path()) else {
-            return reply(s, 400, &[], "").await;
-        };
-        let suffix = req.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
-        let safe = matches!(req.method.as_str(), "GET" | "HEAD");
-        if redirect_http || h.name != bound.name {
-            return if safe || h.redirect_unsafe {
-                reply(
-                    s,
-                    h.redirect_status,
-                    &[("location", &format!("{}{path}{suffix}", h.origin))],
-                    "",
-                )
-                .await
-            } else {
-                reply(s, 403, &[], "").await
-            };
-        }
-        let routes = &self.rules.routing.hosts[bound.id.0];
-        if let Some(provider) = h.callback(&path) {
-            let p = &SITE.providers[provider.0];
-            if req.method != "GET" {
-                return reply(s, 405, &[("allow", "GET")], "").await;
-            }
-            let q = req.uri.query().unwrap_or("");
-            let (Some(state), Some(code), Some(auth)) =
-                (param(q, "state"), param(q, "code"), self.auth.as_ref())
-            else {
-                return reply(s, 400, &[], "").await;
-            };
-            return match auth.handoff(p, state, code).await {
-                Ok(target) => reply(s, 303, &[("location", &target)], "").await,
-                Err(_) => reply(s, 401, &[], "").await,
-            };
-        }
-        if path == "/_gate" || path.starts_with("/_gate/") {
-            return match routes.login_provider {
-                Some(p) => self.auth_endpoint(s, h, p, &path).await,
-                None => reply(s, 404, &[], "").await,
-            };
-        }
-        let Some((route, caps)) = routes.select(&path).map_err(|e| {
-            log::error!("route selection for {}: {e}", h.name);
-            pingora::Error::new(ErrorType::InternalError)
-        })?
-        else {
-            return reply(s, 404, &[], "").await;
-        };
-        ctx.route = Some(route);
-        let r = h.route(route);
-        let peer = if self.bridge {
-            headers
-                .get("x-gate-peer")
-                .and_then(|v| v.to_str().ok()?.parse().ok())
-        } else {
-            s.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip())
-        };
-        if !self.rules.routing.allowed(r, peer) {
-            return reply(s, 403, &[], "").await;
-        }
-        let origin = headers.get("origin").and_then(|v| v.to_str().ok());
-        if (r.cross
-            && headers
-                .get("sec-fetch-site")
-                .is_some_and(|v| v == "cross-site"))
-            || (r.origin_policy == OriginPolicy::SameOrigin && origin != Some(h.origin))
-            || (r.origin_policy == OriginPolicy::SameOriginOrAbsent
-                && origin.is_some()
-                && origin != Some(h.origin))
-        {
-            return reply(s, 403, &[], "").await;
-        }
-        if r.max_body > 0
-            && headers
-                .get("content-length")
-                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-                .is_some_and(|n| n > r.max_body)
-        {
-            return reply(s, 413, &[], "").await;
-        }
-        let signed = self.rules.signed(r, &path, req.uri.query().unwrap_or(""));
-        if let Err(reason) = signed {
-            let status = match reason {
-                crate::routes::SignedLinkError::Invalid => 403,
-                crate::routes::SignedLinkError::Expired => 410,
-            };
-            return reply(s, status, &[], "").await;
-        }
-        ctx.ws = headers.contains_key("upgrade");
-        if ctx.ws
-            && !(r.websocket
-                && headers
-                    .get("upgrade")
-                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")))
-        {
-            return reply(s, 400, &[], "").await;
-        }
-        if let Some(id) = r.policy {
-            ctx.protected = true;
-            let policy = &SITE.policies[id.0];
-            match policy.backend {
-                AuthBackend::Forward { login, .. } => {
-                    let url = format!("{}{path}{suffix}", h.origin);
-                    let (client, endpoint) = &self.rules.external[policy.name];
-                    let mut check = client
-                        .get(endpoint.clone())
-                        .header("x-original-url", &url)
-                        .header("x-forwarded-uri", format!("{path}{suffix}"))
-                        .header("x-forwarded-host", authority.as_str())
-                        .header("x-forwarded-proto", "https")
-                        .header("x-auth-request-redirect", &url);
-                    if let Some(ip) = peer {
-                        check = check
-                            .header("x-real-ip", ip.to_string())
-                            .header("x-forwarded-for", ip.to_string())
-                    }
-                    let values = cookies(headers)
-                        .filter(|(k, _)| !k.starts_with("__Host-gate-"))
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    if !values.is_empty() {
-                        check = check.header("cookie", values);
-                    }
-                    let Ok(answer) = check.send().await else {
-                        return reply(s, 503, &[], "").await;
-                    };
-                    if answer.status() == 401 {
-                        if !r.api && safe && !ctx.ws {
-                            let query = form_urlencoded::Serializer::new(String::new())
-                                .append_pair("rd", &url)
-                                .finish();
-                            return reply(s, 302, &[("location", &format!("{login}?{query}"))], "")
-                                .await;
-                        }
-                        return reply(s, 401, &[], "").await;
-                    }
-                    if answer.status() == 403 {
-                        return reply(s, 403, &[], "").await;
-                    }
-                    if !answer.status().is_success() {
-                        return reply(s, 503, &[], "").await;
-                    }
-                    ctx.auth_cookies = answer
-                        .headers()
-                        .get_all("set-cookie")
-                        .iter()
-                        .filter(|v| {
-                            v.to_str()
-                                .is_ok_and(|s| !s.trim_start().starts_with("__Host-gate-"))
-                        })
-                        .cloned()
-                        .collect();
-                    if policy.identity {
-                        let user = answer
-                            .headers()
-                            .get("x-auth-request-user")
-                            .and_then(|v| v.to_str().ok())
-                            .filter(|v| !v.is_empty());
-                        let Some(user) = user else {
-                            return reply(s, 403, &[], "").await;
-                        };
-                        ctx.user = Some(Identity {
-                            issuer: policy.name.to_string(),
-                            subject: user.to_string(),
-                            groups: vec![],
-                            csrf: String::new(),
-                        });
-                    }
-                }
-                AuthBackend::Oidc(provider) => {
-                    let p = &SITE.providers[provider.0];
-                    let sid = one_cookie(headers, auth::SID);
-                    let me = match self
-                        .auth
-                        .as_ref()
-                        .unwrap()
-                        .identity(h, p, sid.as_deref())
-                        .await
-                    {
-                        Ok(Some(me)) => me,
-                        Err(_) => return reply(s, 503, &[], "").await,
-                        Ok(None) => {
-                            if !r.api
-                                && !ctx.ws
-                                && safe
-                                && headers
-                                    .get("accept")
-                                    .and_then(|v| v.to_str().ok())
-                                    .is_some_and(|s| s.contains("text/html"))
-                            {
-                                return self.login(s, h, p, format!("{path}{suffix}")).await;
-                            }
-                            return reply(s, 401, &[], "").await;
-                        }
-                    };
-                    if !policy.groups.is_empty()
-                        && !me
-                            .groups
-                            .iter()
-                            .any(|g| policy.groups.contains(&g.as_str()))
-                    {
-                        return reply(s, 403, &[], "").await;
-                    }
-                    if r.origin_policy == OriginPolicy::Default
-                        && (ctx.ws || (!safe && req.method != "OPTIONS"))
-                        && headers.get("origin").and_then(|v| v.to_str().ok()) != Some(h.origin)
-                    {
-                        return reply(s, 403, &[], "").await;
-                    }
-                    if policy.identity {
-                        ctx.user = Some(me)
-                    }
-                }
-            }
-        }
-        let (pool, transform) = match &r.action {
-            Action::File(file) => {
-                let relative = crate::routes::expand(file.relative, &caps, &path);
-                return crate::routes::file(s, file, r.res_headers, relative).await;
-            }
-            Action::Redirect {
-                origin,
-                target,
-                status,
-            } => {
-                let expanded = crate::routes::expand(target, &caps, &path);
-                let Some(url) = redirect_location(origin, &expanded, &suffix) else {
-                    return reply(s, 400, &[], "").await;
-                };
-                return reply(s, *status, &[("location", &url)], "").await;
-            }
-            Action::Return(status) => return reply(s, *status, r.res_headers, "").await,
-            Action::Proxy { pool, path } => (*pool, *path),
-        };
-        let rewritten = match transform {
-            ProxyPath::Preserve => path.clone(),
-            ProxyPath::Strip(len) => {
-                let rest = path.get(len..).ok_or_else(invalid)?;
-                if rest.starts_with('/') {
-                    rest.to_owned()
-                } else {
-                    format!("/{rest}")
-                }
-            }
-            ProxyPath::Rewrite(template) => crate::routes::expand(template, &caps, &path),
-        };
-        let Some(rewritten) = canon(&rewritten) else {
-            return reply(s, 400, &[], "").await;
-        };
-        ctx.target = format!("{rewritten}{suffix}");
-        ctx.authority = authority.to_string();
-        ctx.port = port;
-        ctx.pool = Some(pool);
-        Ok(false)
+        self.filter_request(s, ctx).await
     }
     async fn request_body_filter(
         &self,
@@ -768,11 +501,7 @@ impl ProxyHttp for Gateway {
         for k in reserved {
             req.remove_header(&k);
         }
-        let app_cookies = cookies(&req.headers)
-            .filter(|(k, _)| !k.starts_with("__Host-gate-"))
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let app_cookies = application_cookies(&req.headers);
         req.remove_header("cookie");
         if !app_cookies.is_empty() {
             req.insert_header("cookie", app_cookies)?
@@ -788,15 +517,7 @@ impl ProxyHttp for Gateway {
             req.insert_header("connection", "upgrade")?;
             req.insert_header("upgrade", "websocket")?
         }
-        let ip = if self.bridge {
-            s.req_header()
-                .headers
-                .get("x-gate-peer")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse().ok())
-        } else {
-            s.client_addr().and_then(|a| a.as_inet()).map(|v| v.ip())
-        };
+        let ip = self.peer(s);
         if let Some(ip) = ip {
             req.insert_header("x-real-ip", ip.to_string())?;
             req.insert_header("x-forwarded-for", ip.to_string())?
@@ -839,10 +560,7 @@ impl ProxyHttp for Gateway {
             .headers
             .get_all("set-cookie")
             .iter()
-            .filter(|v| {
-                v.to_str()
-                    .is_ok_and(|s| !s.trim_start().starts_with("__Host-gate-"))
-            })
+            .filter(application_cookie)
             .cloned()
             .collect();
         h.remove_header("set-cookie");

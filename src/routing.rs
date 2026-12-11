@@ -325,7 +325,7 @@ fn check_site(site: &'static Site, selectors: &[Selector]) -> Result<()> {
 }
 
 #[cfg(test)]
-mod fixture {
+pub(crate) mod fixture {
     use super::{check_site, ListenerHosts, Result, RouteId, RouteTable, Selector};
     include!("fixture.rs");
     include!(concat!(env!("OUT_DIR"), "/fixture_selectors.rs"));

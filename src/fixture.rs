@@ -1,7 +1,7 @@
 // Compiled by build.rs and the test harness only. Never part of a serving site.
 use crate::model::*;
 
-const fn route(path: Text, matcher: RouteMatch, action: Action) -> Route {
+pub(crate) const fn route(path: Text, matcher: RouteMatch, action: Action) -> Route {
     Route {
         path,
         matcher,
