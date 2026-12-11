@@ -287,7 +287,7 @@ Things to know first:
 | --- | --- |
 | [Operations guide](docs/operations.md) | Rewrites and redirects, Tailscale, browser access and forward auth, routing, build errors, operational settings, security responsibilities |
 | [Design notes](DESIGN.md) | Build and activation, the Nix-to-Rust boundary, path compilation, concurrency, identity, performance |
-| [Module options](nix/module.nix) | Every `services.gate` option, with descriptions |
+| [Module options](docs/options.md) | Every `services.gate` option, with descriptions |
 | [OIDC example](example-proxy.nix) | A complete `proxy.nix` with sign-in and group policies |
 | [Contributing and testing](CONTRIBUTING.md) | `nix flake check`, the NixOS VM tests and the benchmark |
 

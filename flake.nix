@@ -27,6 +27,10 @@
         in
         {
           gate = pkgs.callPackage ./nix/package.nix { gateCrane = crane.mkLib pkgs; };
+          options = import ./nix/options.nix {
+            inherit pkgs;
+            module = self.nixosModules.gate;
+          };
           benchmark-driver = (import ./tests/benchmark.nix {
             inherit pkgs;
             module = self.nixosModules.gate;
@@ -48,6 +52,10 @@
           craneLib = crane.mkLib pkgs;
           package = self.packages.${system}.gate;
         in {
+        options = pkgs.runCommand "gate-options-check" { } ''
+          diff -u ${./docs/options.md} ${self.packages.${system}.options}
+          touch "$out"
+        '';
         fmt = craneLib.cargoFmt { inherit (package) src; };
         clippy = craneLib.cargoClippy {
           inherit (package) src cargoArtifacts;
