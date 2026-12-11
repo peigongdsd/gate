@@ -1,71 +1,43 @@
 # Gate
 
-Gate is a [Pingora](https://github.com/cloudflare/pingora) reverse proxy for NixOS
-with built-in OpenID Connect (OIDC). It can take the place of nginx or
-httpd as the reverse proxy on your NixOS host. Declare listeners, upstreams,
-access policies and virtual hosts under `services.gate`.
-Gate runs under systemd and serves HTTP/1.1, HTTP/2 and optional HTTP/3.
+[![Gate CI](https://github.com/peigongdsd/gate/actions/workflows/ci.yml/badge.svg)](https://github.com/peigongdsd/gate/actions/workflows/ci.yml)
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Built on Pingora](https://img.shields.io/badge/built%20on-Pingora-orange.svg)](https://github.com/cloudflare/pingora)
+[![NixOS module](https://img.shields.io/badge/NixOS-module-5277C3.svg?logo=nixos&logoColor=white)](nix/module.nix)
 
-## Why Gate?
+> A reverse proxy compiled from your NixOS config. Pingora speed, built-in
+> OIDC, routes checked at build time, rollbacks included.
 
-On a NixOS host, the module that runs a service can already say how it should
-be reached. For example, we can specify
+Gate replaces nginx or httpd as the reverse proxy on a NixOS host. You declare
+listeners, upstreams, access policies and virtual hosts under `services.gate`,
+and Nix builds a [Pingora](https://github.com/cloudflare/pingora) proxy made
+for that host.
 
-```nix
-services.nginx = {
-  enable = true;
-  virtualHosts.localhost = {
-    locations."/" = {
-      return = "200 '<html><body>It works</body></html>'";
-      extraConfig = ''
-        default_type text/html;
-      '';
-    };
-  };
-};
-```
+- 🦀 **One binary per host.** Your `services.gate` options become typed Rust tables compiled into the proxy.
+- ⚡ **Compiled routing.** Each virtual host's locations and patterns compile to one verified DFA that picks a route in a single pass over the path.
+- 🧪 **Mistakes fail the build.** Bad regexes, unknown upstreams or policies, and invalid origins stop `nixos-rebuild`, not production traffic.
+- 🔐 **OIDC sign-in and group policies built in.** Protect apps that have no login of their own.
+- ⏪ **Rolls back with the system.** The proxy, its routes and its policies live in the same NixOS generation as the services behind them.
+- 🌐 **Modern transport.** HTTP/1.1, HTTP/2 and HTTP/3, ACME certificates reloaded without dropping connections, and public and Tailscale sites on the same port.
 
-We can also let an application declare its own routes. For example, the
-Paperless module in nixpkgs can configure nginx for us.
+## Contents
 
-```nix
-services.paperless = {
-  enable = true;
-  domain = "docs.example.net";
-  configureNginx = true;
-};
+- [Quick start](#quick-start)
+- [Sign-in with OpenID Connect](#sign-in-with-openid-connect)
+- [Public and Tailscale sites on one port](#public-and-tailscale-sites-on-one-port)
+- [How it works](#how-it-works)
+- [Is Gate for you?](#is-gate-for-you)
+- [Documentation](#documentation)
+- [License](#license)
 
-# Use the host's existing ACME settings for this virtual host.
-services.nginx.virtualHosts."docs.example.net".enableACME = true;
-```
+## Quick start
 
-Paperless adds an nginx upstream for its own address and port, proxies
-`/` to it, serves `/static/` directly and enables WebSockets on `/ws/status`.
-Our certificate setting merges into the same virtual host. By the time Nix
-has combined these declarations, it knows how to route requests for the
-whole machine.
+This example publishes a dashboard at `https://app.example.net`. Gate
+redirects HTTP to HTTPS, forwards requests to `127.0.0.1:3000` with WebSocket
+support, and answers `/healthz` itself. A 204 there tells you Gate is up even
+if the dashboard is down.
 
-Why stop at generating a configuration file?
-
-Cloudflare built Pingora as a Rust library, so we can build the proxy itself.
-Gate's Nix templates turn familiar options like `virtualHosts` and `locations`
-into typed Rust tables. When a host mixes literal paths and regular expressions,
-Gate can compile them into one Rust function that picks the winning route.
-Nix builds the result into a Pingora proxy tailored to your host.
-
-That puts your routes and access policies in the same NixOS generation as
-the services they belong to. Roll back the system and the previous proxy
-comes with it. Certificates, secrets and OIDC sessions stay outside the binary.
-
-## Example
-
-This example publishes a public dashboard at `https://app.example.net`.
-Gate redirects HTTP to HTTPS and forwards requests to `127.0.0.1:3000` with
-WebSocket support. It answers `/healthz` itself, so a 204 there tells you
-Gate is up even if the dashboard is down.
-
-Add Gate to an existing flake and import `gate.nixosModules.gate` alongside
-your host modules.
+**1. Add Gate to your flake** and import its module alongside your host modules.
 
 ```nix
 {
@@ -88,41 +60,17 @@ your host modules.
 }
 ```
 
-Save the following module as `proxy.nix`. Replace the domain and email,
-point the domain at your host and have the dashboard listen on
-`127.0.0.1:3000`. For DNS-01 validation, put your Cloudflare DNS API token
-in `/run/secrets/cloudflare-dns` outside the Nix store.
+**2. Declare the site** in `proxy.nix`.
 
 ```nix
 { ... }:
 {
-  security.acme = {
-    acceptTerms = true;
-    defaults.email = "ops@example.net";
-    certs."app.example.net" = {
-      dnsProvider = "cloudflare";
-      credentialFiles.CF_DNS_API_TOKEN_FILE = "/run/secrets/cloudflare-dns";
-      reloadServices = [ "gate.service" ];
-    };
-  };
-
   services.gate = {
     enable = true;
 
     listeners = {
-      http = {
-        addresses = [ "0.0.0.0" "::" ];
-        port = 80;
-        protocol = "http";
-        openFirewall = true;
-      };
-      https = {
-        addresses = [ "0.0.0.0" "::" ];
-        port = 443;
-        protocol = "https";
-        http3 = true;
-        openFirewall = true;
-      };
+      http  = { addresses = [ "0.0.0.0" "::" ]; port = 80;  protocol = "http";  openFirewall = true; };
+      https = { addresses = [ "0.0.0.0" "::" ]; port = 443; protocol = "https"; http3 = true; openFirewall = true; };
     };
 
     upstreams.dashboard.endpoints = [
@@ -137,114 +85,197 @@ in `/run/secrets/cloudflare-dns` outside the Nix store.
       access = "public";
 
       locations = {
-        "/" = {
-          proxyTo = "dashboard";
-          websocket = true;
-        };
-        "/healthz" = {
-          match = "exact";
-          returnStatus = 204;
-        };
+        "/" = { proxyTo = "dashboard"; websocket = true; };
+        "/healthz" = { match = "exact"; returnStatus = 204; };
       };
     };
   };
 }
 ```
 
-If your application doesn't support OpenID Connect, Gate can handle sign-in
-for it without a separate [OAuth2 Proxy](https://github.com/oauth2-proxy/oauth2-proxy)
-service. The [native OIDC example](example-proxy.nix) shows how to redirect
-signed-out visitors to your identity provider, return 401 to unauthenticated
-API clients and restrict `/admin` to members of `operators` or `admins`.
-To try it, save that example as `proxy.nix` in place of the module above.
+<details>
+<summary><b>3. Get a certificate</b> for <code>tls.useACMEHost</code> with the standard NixOS ACME module (DNS-01 via Cloudflare shown)</summary>
 
-Build the host's proxy binary and inspect its compiled routing table and source
-digest before switching.
+Put your Cloudflare DNS API token in `/run/secrets/cloudflare-dns`, outside the
+Nix store, and add this to `proxy.nix`.
+
+```nix
+security.acme = {
+  acceptTerms = true;
+  defaults.email = "ops@example.net";
+  certs."app.example.net" = {
+    dnsProvider = "cloudflare";
+    credentialFiles.CF_DNS_API_TOKEN_FILE = "/run/secrets/cloudflare-dns";
+    reloadServices = [ "gate.service" ];
+  };
+};
+```
+
+Gate starts serving HTTPS as soon as the first certificate is ready. On
+renewal, `reloadServices` asks Gate to verify the new certificate and key and
+load them for both TCP and QUIC. Existing connections stay open.
+
+</details>
+
+**4. Inspect the compiled proxy before switching.**
 
 ```sh
 nix build .#nixosConfigurations.web.config.system.build.gate
 ./result/bin/gate describe
 ```
 
-To read the generated Rust tables directly, build
-`config.system.build.gateSource`. Every host's routes compile to one verified
-DFA. A host that cannot compile fails the build with a message that names the
-fix. The [routing design](DESIGN.md#compiling-paths) explains the output of
-`gate describe` and how to use `routing.tablePrefixes` for selected subtrees.
-
-NixOS handles DNS-01 issuance and renewal through `security.acme`. Once
-the first certificate is ready, Gate can serve HTTPS. On renewal, the
-`reloadServices` hook asks Gate to verify the new certificate and key and
-load them for both TCP and QUIC. Existing connections stay open.
-
-Changing routes or policies restarts `gate.service` with the new binary on
-the next system switch.
-
-See the [module options](nix/module.nix), [operations guide](docs/operations.md),
-[design notes](DESIGN.md) and [testing guide](CONTRIBUTING.md) for shared OIDC
-callbacks, forward authentication, routing rules, certificate rotation and VM
-checks.
-
-## Special listeners
-
-### Tailscale
-
-Suppose the dashboard above should stay public, but its companion metrics
-service should be reachable only over Tailscale. Both can use port 443.
-Gate binds each listener to its own network interface, so each has its own
-set of virtual hosts.
-
-Join the machine to your tailnet and [enable HTTPS certificates](https://tailscale.com/kb/1153/enabling-https).
-Add this module alongside `proxy.nix`. Replace `enp3s0` with your public
-interface and `web.example-tailnet.ts.net` with the machine's full MagicDNS
-name. The metrics service in this example listens on `127.0.0.1:9090`.
-
-```nix
-{ ... }:
-{
-  services.tailscale.enable = true;
-
-  services.gate = {
-    listeners.https.interfaces = [ "enp3s0" ];
-
-    listeners.tailnet = {
-      transport = "tailscale";
-      port = 443;
-      protocol = "https";
-      http3 = true;
-      openFirewall = true;
-    };
-
-    upstreams.metrics.endpoints = [
-      { address = "127.0.0.1"; port = 9090; }
-    ];
-
-    virtualHosts."web.example-tailnet.ts.net" = {
-      publicOrigin = "https://web.example-tailnet.ts.net";
-      listeners = [ "tailnet" ];
-      tls.tailscale = true;
-      access = "public";
-      locations."/".proxyTo = "metrics";
-    };
-  };
-}
+```text
+site sha256 3f1c…
+listener http ["0.0.0.0:80", "[::]:80"] Any
+listener https ["0.0.0.0:443", "[::]:443"] Any
+host app.example.net https://app.example.net
+  routing native
+  prefix / -> proxy dashboard [public]
+  exact /healthz -> return 204 [public]
 ```
 
-`transport = "tailscale"` binds TCP and, with HTTP/3, UDP to
-`services.tailscale.interfaceName` (normally `tailscale0`). Gate waits for
-the interface and reopens the sockets if Tailscale recreates it. Other sites
-keep running. This requires Tailscale's kernel networking mode.
-The optional `openFirewall` setting defaults to `false`. Here it opens
-port 443 on the Tailscale interface for TCP and UDP.
+Then run `nixos-rebuild switch` as usual. Changing routes or policies builds a
+new binary and restarts `gate.service` on the next switch. To read the
+generated Rust tables, build `config.system.build.gateSource`.
 
-`tls.tailscale = true` asks the local Tailscale daemon for a certificate.
-You can also use your own certificate on a Tailscale listener. The certificate
-alone says nothing about which networks can reach the site.
+## Sign-in with OpenID Connect
 
-With `access = "public"`, Gate accepts anonymous requests on this listener.
-Use tailnet grants to choose which peers may connect, or add a Gate access
-policy for user sign-in. Processes on the host may also reach its own
-Tailscale address.
+Gate can put any application behind your identity provider. It redirects
+signed-out visitors to the provider, validates the ID token and keeps the
+session itself. Each route can require sign-in, a group, or nothing.
+
+```nix
+services.gate = {
+  oidc.providers.company = {
+    issuer = "https://id.example.net/realms/company";
+    clientId = "dashboard";
+    clientSecretFile = "/run/secrets/dashboard-oidc";
+    scopes = [ "openid" "profile" "groups" ];
+    groupsClaim = "groups";
+  };
+
+  accessPolicies = {
+    login     = { provider = "company"; passIdentity = true; };
+    operators = { provider = "company"; requireAnyGroup = [ "operators" "admins" ]; passIdentity = true; };
+  };
+
+  # Extends the virtual host from the quick start.
+  virtualHosts."app.example.net" = {
+    access = "login";                          # sign-in for the whole site
+    locations."/api" = {
+      proxyTo = "dashboard";
+      unauthenticated = "status401";           # API clients get 401, not a redirect
+    };
+    locations."/admin" = {
+      proxyTo = "dashboard";
+      access = "operators";                    # group members only, others get 403
+    };
+    locations."/healthz".access = "public";    # no sign-in
+  };
+};
+```
+
+The [complete OIDC example](example-proxy.nix) is a drop-in replacement for
+`proxy.nix`. Already running OAuth2 Proxy? Gate can keep using it through a
+forward-auth policy. See [Browser access](docs/operations.md#browser-access)
+for shared callback hosts and forward authentication.
+
+## Public and Tailscale sites on one port
+
+Gate binds each listener to its own network interface, so a public site and a
+tailnet-only site can both use port 443, each with its own virtual hosts.
+
+```nix
+services.tailscale.enable = true;
+
+services.gate = {
+  listeners.https.interfaces = [ "enp3s0" ];   # the public listener stays on the public NIC
+
+  listeners.tailnet = {
+    transport = "tailscale";                   # binds to services.tailscale.interfaceName
+    port = 443;
+    protocol = "https";
+    http3 = true;
+    openFirewall = true;                       # opens 443 on the Tailscale interface only
+  };
+
+  upstreams.metrics.endpoints = [ { address = "127.0.0.1"; port = 9090; } ];
+
+  virtualHosts."web.example-tailnet.ts.net" = {
+    publicOrigin = "https://web.example-tailnet.ts.net";
+    listeners = [ "tailnet" ];
+    tls.tailscale = true;                      # certificate from the local Tailscale daemon
+    access = "public";
+    locations."/".proxyTo = "metrics";
+  };
+};
+```
+
+Gate waits for the Tailscale interface and reopens its sockets if Tailscale
+recreates it, while other sites keep running. This needs Tailscale's kernel
+networking mode and [HTTPS certificates enabled](https://tailscale.com/kb/1153/enabling-https)
+on your tailnet.
+
+With `access = "public"`, any peer that can reach the listener is accepted.
+Use tailnet grants to choose who can connect, or add a Gate access policy for
+user sign-in. See
+[Tailscale listeners and certificates](docs/operations.md#tailscale-listeners-and-certificates)
+for firewall details and certificate renewal.
+
+## How it works
+
+NixOS modules can already describe how a service should be reached. The
+nixpkgs Paperless module, for example, can add its own nginx upstream, static
+files and WebSocket route. Once Nix has merged these declarations, it knows how
+to route every request for the machine. Gate goes one step further: instead of
+generating a config file for a general-purpose proxy, it builds the proxy.
+
+```mermaid
+flowchart LR
+    A["services.gate options"] --> B["Nix module: merge and validate"]
+    B --> C["Typed Rust site tables"]
+    C --> D["Route compiler: one verified DFA per host"]
+    C --> E["Pingora proxy"]
+    D --> E
+    E --> F["gate binary in the NixOS generation"]
+    F --> G["systemd: gate.service"]
+```
+
+- **Nix evaluation** merges declarations from every module, resolves references
+  to upstreams, policies and certificates, and rejects invalid values.
+- **The route compiler** turns each host's locations, patterns and exclusions
+  into one deterministic automaton. It checks the result against the original
+  rules and fails the build, with a message naming the fix, if a host cannot
+  compile. Large hosts can move subtrees into a lookup table with
+  `routing.tablePrefixes`.
+- **At runtime** workers share the compiled tables. Certificates, secrets and
+  OIDC sessions stay outside the binary, in their usual NixOS locations.
+
+The [design notes](DESIGN.md) cover the Nix-to-Rust boundary, path compilation,
+concurrency, identity and performance.
+
+## Is Gate for you?
+
+Gate is a good fit if you run NixOS and want your proxy, routes and sign-in
+rules to be built, checked and rolled back together with your services.
+
+Things to know first:
+
+- **NixOS on Linux only.** Gate is configured through its NixOS module.
+- **Single host.** OIDC sessions are stored locally in redb. One native OIDC provider per virtual host.
+- **Restarts on route changes.** A new route or policy means a new binary and a service restart. Certificate renewals reload without one.
+- **WebSockets use HTTP/1.1.** HTTP/3 carries ordinary request/response streaming.
+- **A typed routing model, not nginx syntax.** Port each application's routes deliberately, including auth callbacks, static aliases, WebSockets and custom headers.
+
+## Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Operations guide](docs/operations.md) | Rewrites and redirects, Tailscale, browser access and forward auth, routing, build errors, operational settings, security responsibilities |
+| [Design notes](DESIGN.md) | Build and activation, the Nix-to-Rust boundary, path compilation, concurrency, identity, performance |
+| [Module options](nix/module.nix) | Every `services.gate` option, with descriptions |
+| [OIDC example](example-proxy.nix) | A complete `proxy.nix` with sign-in and group policies |
+| [Contributing and testing](CONTRIBUTING.md) | `nix flake check`, the NixOS VM tests and the benchmark |
 
 ## License
 

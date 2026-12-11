@@ -1,6 +1,6 @@
 # Operating Gate
 
-Start with the [complete NixOS example](../README.md#example). The snippets below extend an existing HTTPS host.
+Start with the [complete NixOS example](../README.md#quick-start). The snippets below extend an existing HTTPS host.
 
 ## Rewrites, redirects and query strings
 
@@ -35,7 +35,7 @@ captures apply only to the path. An invalid expanded path returns HTTP 400.
 
 ## Tailscale listeners and certificates
 
-The [Tailscale example](../README.md#tailscale) shares one port across
+The [Tailscale example](../README.md#public-and-tailscale-sites-on-one-port) shares one port across
 two interfaces. Leave `addresses` and `interfaces` unset on the Tailscale
 listener. An ordinary listener with overlapping addresses on that port
 must declare its own disjoint `interfaces`. With `openFirewall = true`, Gate
