@@ -161,7 +161,8 @@ class Handler(BaseHTTPRequestHandler):
             and q.get("code_challenge_method") == ["S256"]
         ):
             code = secrets.token_urlsafe(24)
-            transactions[code] = q
+            # Only the fixture issuer selects the synthetic browser identity.
+            transactions[code] = (q, self.headers.get("X-Fixture-User", "verified-operator"))
             self.answer(
                 302,
                 "",
@@ -194,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         q = parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
         code = q.get("code", [""])[0]
-        tx = transactions.pop(code, None)
+        tx, subject = transactions.pop(code, (None, None))
         if (
             not tx
             or self.headers.get("Authorization")
@@ -208,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
         now = int(time.time())
         payload = dict(
             iss=ISS,
-            sub="verified-operator",
+            sub=subject,
             aud=CLIENT,
             preferred_username="fixture-user",
             email="fixture@example.test",

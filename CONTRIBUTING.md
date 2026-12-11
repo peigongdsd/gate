@@ -16,8 +16,8 @@ For a quicker iteration, build a single check, for example
 | --- | --- |
 | `gate` | Release build and Rust unit tests, including radix tree comparisons against a linear matcher, session persistence and upstream selection |
 | `render` | Nix option descriptions, invalid listener, TLS, route, upstream and OIDC declarations, generated Rust values and typed references |
-| `service` | Shared workers, listener isolation, shutdown and bind failure recovery, routing, network restrictions and upstream forwarding |
-| `login` | Browser login, policy enforcement, restart, TLS resumption, concurrent aliases, file ranges and caching, streaming and upload limits over HTTP/1.1, HTTP/2 and HTTP/3 |
+| `service` | Shared workers, listener isolation, shutdown and bind failure recovery, routing, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
+| `login` | Browser login, concurrent OIDC callbacks, independent sessions and logout across restart, policy enforcement, TLS resumption, concurrent aliases, file ranges and caching, streaming and upload limits over HTTP/1.1, HTTP/2 and HTTP/3 |
 | `dns01` | Wildcard issuance, renewal with an open connection and recovery from an invalid replacement |
 
 The VM tests use local fixtures. No production certificates, DNS credentials or

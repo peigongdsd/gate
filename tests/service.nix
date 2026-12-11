@@ -26,6 +26,7 @@ pkgs.testers.runNixOSTest {
         access = "public";
         locations."/".returnStatus = 204;
       };
+      upstreams.app.idleTimeoutSeconds = 2;
       upstreams.app.endpoints = [
         {
           address = "localhost";
@@ -73,7 +74,7 @@ pkgs.testers.runNixOSTest {
     };
     systemd.services.backend = {
       wantedBy = [ "multi-user.target" ];
-      serviceConfig.ExecStart = "${pkgs.python3}/bin/python -m http.server 8100 --bind 127.0.0.1 --directory ${pkgs.writeTextDir "index.html" "from backend"}";
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python ${./backend.py}";
     };
   };
   testScript = ''
@@ -105,6 +106,38 @@ pkgs.testers.runNixOSTest {
     assert edge.succeed(other + " -H 'Host: other.test:8101'") == "204"
     assert edge.succeed(other + " -H 'Host: edge.test:8099'") == "421"
     assert edge.succeed("curl -sS -H 'Host: other.test:8101' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099/") == "421"
+    def backend_status(path, args=""):
+        return edge.succeed(base + path + " --max-time 10 -o /dev/null -w '%{http_code}' " + args)
+
+    with subtest("upstream failure and recovery without restarting Gate"):
+        assert backend_status("/unavailable") == "503"
+        edge.succeed("systemctl stop backend")
+        edge.wait_for_closed_port(8100)
+        assert backend_status("/") == "502"
+        assert edge.succeed(base + "/health -o /dev/null -w '%{http_code}'") == "204"
+        edge.succeed("systemctl start backend")
+        edge.wait_for_open_port(8100)
+        assert edge.succeed(base + "/") == "from backend"
+
+    with subtest("stalled upstream times out while unrelated requests succeed"):
+        edge.succeed(
+            "systemd-run --unit=stall --property=StandardOutput=file:/tmp/result "
+            + base + "/stall --max-time 10 -o /dev/null -w '%{http_code} %{time_total}'"
+        )
+        edge.wait_for_file("/run/stalled")
+        assert edge.succeed(base + "/ --max-time 5") == "from backend"
+        edge.succeed("test ! -s /tmp/result")
+        edge.wait_until_succeeds("test -s /tmp/result", timeout=15)
+        status_code, elapsed = edge.succeed("cat /tmp/result").split()
+        assert status_code == "502" and 1.8 <= float(elapsed) < 10, (status_code, elapsed)
+        assert edge.succeed(base + "/") == "from backend"
+
+    with subtest("no replay after backend accepted a POST"):
+        assert backend_status("/submit", "-d once") == "502"
+        assert edge.succeed("cat /run/deliveries") == "once\n"
+        assert edge.succeed(base + "/") == "from backend"
+        assert edge.succeed("systemctl show gate -p MainPID --value").strip() == pid
+
     edge.succeed("systemctl reload gate")
     edge.succeed("systemctl stop gate")
     assert edge.succeed("systemctl show gate -p Result --value").strip() == "success"

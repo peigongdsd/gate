@@ -50,8 +50,13 @@ pkgs.testers.runNixOSTest {
     assert "verified-operator" in page, page
     shared_page = edge.succeed("chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --no-first-run --disable-background-networking --user-data-dir=/tmp/gate-browser --ignore-certificate-errors-spki-list=" + pin + " --dump-dom " + shared + "/ 2>/tmp/shared-browser.log", timeout=90)
     assert "verified-operator" in shared_page, shared_page
+    sessions = "${pkgs.python3}/bin/python ${./sessions.py}"
+    with subtest("concurrent OIDC callbacks, session reads and logout"):
+        edge.succeed(sessions + " login")
     edge.succeed("systemctl restart gate")
     edge.wait_for_open_port(9443)
+    with subtest("independent session state after restart"):
+        edge.succeed(sessions + " verify")
     assert edge.succeed(c + base + "/api") == "verified-operator"
     page = edge.succeed(c + base + "/_gate/oidc/logout")
     match = re.search("value='([^']+)'", page)
