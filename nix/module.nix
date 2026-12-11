@@ -136,6 +136,7 @@ let
   };
   mapRules = attrs: f: lib.concatLists (lib.mapAttrsToList f attrs);
   ts = config.services.tailscale;
+  tailscaleCertDirectory = name: "/var/lib/gate-tailscale/${name}";
   # Resolve presets once, so validation, firewall rules and generated sockets agree.
   listeners = lib.mapAttrs (
     _: l:
@@ -212,7 +213,7 @@ let
     let
       tls = builtins.any (l: (cfg.listeners.${l}.protocol or "") == "https") h.listeners;
       http = builtins.any (l: (cfg.listeners.${l}.protocol or "") == "http") h.listeners;
-      sources = builtins.filter (x: x != null) [
+      sources = lib.optional h.tls.tailscale "tailscale" ++ builtins.filter (x: x != null) [
         h.tls.files
         h.tls.useACMEHost
       ];
@@ -250,6 +251,13 @@ let
       (rule (
         h.tls.useACMEHost == null || builtins.hasAttr h.tls.useACMEHost acme
       ) "virtualHosts.${n}.tls.useACMEHost references unknown certificate")
+      (rule (
+        !h.tls.tailscale || (
+          ts.enable && h.serverAliases == [ ] && lib.hasSuffix ".ts.net" n
+          && builtins.stringLength "gate-tailscale-certs@${n}.service" <= 255
+          && builtins.all (label: builtins.match "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?" label != null) (lib.splitString "." n)
+        )
+      ) "virtualHosts.${n}.tls.tailscale requires services.tailscale.enable, a .ts.net hostname and no aliases")
       (rule (
         allowedPolicy h.access && builtins.length providers <= 1
       ) "virtualHosts.${n}.access invalid or mixes providers")
@@ -365,7 +373,7 @@ let
       throw (lib.concatStringsSep "\n" failures)
     else
       import ./render.nix {
-        inherit lib pkgs redirectOrigin;
+        inherit lib pkgs redirectOrigin tailscaleCertDirectory;
         cfg = cfg // { inherit listeners; };
         certs = acme;
       };
@@ -387,6 +395,7 @@ let
   );
 in
 {
+  imports = [ (import ./tailscale-certs.nix tailscaleCertDirectory) ];
   options.services.gate = {
     enable = lib.mkEnableOption "Gate compiled reverse proxy";
     supplementaryGroups = list "Extra groups for the Gate service, for example to reach an upstream Unix socket.";
@@ -452,7 +461,8 @@ in
             307
             308
           ]) 308 "Status code for canonical host and HTTP-to-HTTPS redirects.";
-          tls.useACMEHost = optionalText "Name of a certificate in security.acme.certs. Choose either this option or tls.files for HTTPS.";
+          tls.useACMEHost = optionalText "Name of a certificate in security.acme.certs. Choose one of tls.useACMEHost, tls.files or tls.tailscale for HTTPS.";
+          tls.tailscale = flag "Fetch a certificate for this node’s MagicDNS name from tailscaled. Enable Tailscale HTTPS certificates first. Listener selection is independent.";
           tls.files = opt (types.nullOr (sub {
             fullchainFile = req types.str "PEM file containing the leaf certificate followed by its intermediate certificates.";
             keyFile = req privatePath "Absolute path outside the Nix store to the matching PEM private key.";
