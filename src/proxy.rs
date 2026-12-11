@@ -70,7 +70,6 @@ pub struct Context {
     target: String,
     user: Option<Identity>,
     auth_cookies: Vec<http::HeaderValue>,
-    legacy: Option<&'static Policy>,
     body: u64,
     protected: bool,
     ws: bool,
@@ -529,8 +528,7 @@ impl ProxyHttp for Gateway {
                         })
                         .cloned()
                         .collect();
-                    ctx.legacy = policy.legacy.then_some(policy);
-                    if policy.identity || policy.legacy {
+                    if policy.identity {
                         let user = answer
                             .headers()
                             .get("x-auth-request-user")
@@ -542,12 +540,6 @@ impl ProxyHttp for Gateway {
                         ctx.user = Some(Identity {
                             issuer: policy.name.to_string(),
                             subject: user.to_string(),
-                            username: Some(user.into()),
-                            email: answer
-                                .headers()
-                                .get("x-auth-request-email")
-                                .and_then(|v| v.to_str().ok())
-                                .map(str::to_owned),
                             groups: vec![],
                             csrf: String::new(),
                         });
@@ -593,8 +585,7 @@ impl ProxyHttp for Gateway {
                     {
                         return reply(s, 403, &[], "").await;
                     }
-                    ctx.legacy = policy.legacy.then_some(policy);
-                    if policy.identity || policy.legacy {
+                    if policy.identity {
                         ctx.user = Some(me)
                     }
                 }
@@ -799,24 +790,6 @@ impl ProxyHttp for Gateway {
         if let Some(user) = &ctx.user {
             req.insert_header("x-gate-subject", user.subject.as_str())?;
             req.insert_header("x-gate-issuer", user.issuer.as_str())?
-        }
-        if let (Some(policy), Some(me)) = (ctx.legacy, &ctx.user) {
-            let email = if policy.email_from_username {
-                &me.username
-            } else {
-                &me.email
-            };
-            if let Some(v) = email {
-                req.insert_header("x-email", v.as_str())?;
-                req.insert_header("x-forwarded-email", v.as_str())?;
-            }
-            let user = if policy.user_from_subject {
-                &me.subject
-            } else {
-                me.username.as_deref().unwrap_or(&me.subject)
-            };
-            req.insert_header("x-user", user)?;
-            req.insert_header("x-forwarded-user", user)?;
         }
         if ctx.ws {
             req.insert_header("connection", "upgrade")?;

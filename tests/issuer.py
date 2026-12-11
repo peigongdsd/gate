@@ -77,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
                 json.dumps(
                     dict(
                         path=self.path,
+                        subject=self.headers.get("X-Gate-Subject"),
+                        issuer=self.headers.get("X-Gate-Issuer"),
                         user=self.headers.get("X-User"),
                         email=self.headers.get("X-Email"),
                         authorization=self.headers.get("Authorization"),

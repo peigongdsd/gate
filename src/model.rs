@@ -162,9 +162,6 @@ pub struct Policy {
     pub name: Text,
     pub backend: AuthBackend,
     pub groups: &'static [Text],
-    pub legacy: bool,
-    pub user_from_subject: bool,
-    pub email_from_username: bool,
     pub identity: bool,
 }
 pub struct Site {

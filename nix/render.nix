@@ -226,9 +226,6 @@ let
           };
       groups = strings p.requireAnyGroup;
       identity = boolToString p.passIdentity;
-      legacy = boolToString p.legacyIdentityHeaders;
-      user_from_subject = boolToString (p.legacyUserClaim == "sub");
-      email_from_username = boolToString (p.legacyEmailClaim == "preferred_username");
     };
   site = struct "Site" {
     listeners = table listener cfg.listeners;
