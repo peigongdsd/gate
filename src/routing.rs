@@ -8,6 +8,7 @@ use http::HeaderValue;
 use regex::{Captures, Regex};
 use std::net::IpAddr;
 
+use crate::site::SITE;
 type Selector = fn(&[u8]) -> Option<RouteId>;
 include!(concat!(env!("OUT_DIR"), "/selectors.rs"));
 
@@ -273,12 +274,21 @@ fn reference(host: &Host, path: &str) -> Option<RouteId> {
 #[cfg(test)]
 #[test]
 fn configured_routing_tables_compile() -> Result<()> {
-    let site = &crate::site::SITE;
+    if SITE.hosts.is_empty() {
+        return fixture::check();
+    }
+    check_site(&SITE, &SELECTORS)
+}
+
+#[cfg(test)]
+fn check_site(site: &'static Site, selectors: &[Selector]) -> Result<()> {
+    assert!(!site.hosts.is_empty());
+    assert_eq!(site.hosts.len(), selectors.len());
     for listener in site.listeners {
         ListenerHosts::new(listener, site.hosts)?;
     }
-    let routing = Routing::new()?;
-    for (host, table) in site.hosts.iter().zip(&routing.hosts) {
+    for (host, &selector) in site.hosts.iter().zip(selectors) {
+        let table = RouteTable::new(site, host, selector)?;
         let literals = host
             .routes
             .iter()
@@ -308,4 +318,36 @@ fn configured_routing_tables_compile() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::{check_site, ListenerHosts, Result, RouteId, RouteTable, Selector};
+    include!("fixture.rs");
+    include!(concat!(env!("OUT_DIR"), "/fixture_selectors.rs"));
+
+    pub(super) fn check() -> Result<()> {
+        check_site(&SITE, &SELECTORS)
+    }
+
+    #[test]
+    fn listener_and_compiled_route_precedence() -> Result<()> {
+        let hosts = ListenerHosts::new(&SITE.listeners[0], SITE.hosts)?;
+        assert_eq!(hosts.find("FIXTURE.TEST").unwrap().public_port, 8080);
+        assert!(hosts.find("other.test").is_none());
+        let table = RouteTable::new(&SITE, &SITE.hosts[0], SELECTORS[0])?;
+        for (path, expected) in [
+            ("/api/42", 2),
+            ("/api/123", 3),
+            ("/api/raw/x", 0),
+            ("/api/items", 1),
+            ("/apis", 0),
+            ("/caf%C3%A9/menu", 4),
+        ] {
+            assert_eq!(table.select(path)?.unwrap().0, RouteId(expected), "{path}");
+        }
+        let (_, captures) = table.select("/api/123")?.unwrap();
+        assert_eq!(&captures.unwrap()[1], "123");
+        Ok(())
+    }
 }

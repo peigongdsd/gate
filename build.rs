@@ -1,5 +1,7 @@
 //! Compile the exact site that the target binary will use. A build dependency
 //! keeps the compiler on the build host even for cross-compilation.
+#[path = "src/fixture.rs"]
+mod fixture;
 #[allow(dead_code)]
 #[path = "src/model.rs"]
 mod model;
@@ -11,12 +13,19 @@ use model::RouteMatch;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
-    for file in ["src/model.rs", "src/site.rs"] {
+    for file in ["src/model.rs", "src/site.rs", "src/fixture.rs"] {
         println!("cargo:rerun-if-changed={file}");
     }
+    generate(&site::SITE, "selectors.rs");
+    generate(&fixture::SITE, "fixture_selectors.rs");
+}
+
+fn generate(site: &model::Site, filename: &str) {
     let mut source = String::new();
     let mut selectors = Vec::new();
-    for (i, host) in site::SITE.hosts.iter().enumerate() {
+    // Acyclic sites can specialize the dispatch loop to a single pass.
+    // Keep the same end-of-input template for accepting and rejecting states.
+    for (i, host) in site.hosts.iter().enumerate() {
         let rules: Vec<_> = host
             .routes
             .iter()
@@ -37,7 +46,7 @@ fn main() {
             Ok(body) => {
                 writeln!(
                     source,
-                    "#[allow(unused_mut)]\nfn host_{i}(path: &[u8]) -> Option<RouteId> {{\n{body}}}"
+                    "#[allow(unused_mut, clippy::never_loop, clippy::question_mark)]\nfn host_{i}(path: &[u8]) -> Option<RouteId> {{\n{body}}}"
                 )
                 .unwrap();
                 selectors.push(format!("host_{i}"));
@@ -50,12 +59,12 @@ fn main() {
     }
     writeln!(
         source,
-        "static SELECTORS: [Selector; crate::site::SITE.hosts.len()] = [{}];",
+        "static SELECTORS: [Selector; SITE.hosts.len()] = [{}];",
         selectors.join(", ")
     )
     .unwrap();
     fs::write(
-        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("selectors.rs"),
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join(filename),
         source,
     )
     .unwrap();
