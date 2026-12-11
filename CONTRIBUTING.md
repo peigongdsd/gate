@@ -62,7 +62,8 @@ values are reported without thresholds.
 ## GitHub Actions
 
 [Gate CI](.github/workflows/ci.yml) runs the same flake checks and benchmark
-on GitHub pushes and pull requests targeting `main`. It uses an Ubuntu x64
+on every pull request, pushes to `main`, and tag pushes. Branch updates to an
+open PR run once through the pull request event. It uses an Ubuntu x64
 runner with KVM. The job summary shows median results and memory usage.
 The benchmark step logs the full JSON report.
 
