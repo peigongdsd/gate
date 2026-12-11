@@ -86,7 +86,7 @@ pkgs.testers.runNixOSTest {
           { regex = "^/word"; returnStatus = 410; }
         ];
         # Non-ASCII literals match the percent-encoded request path.
-        locations."/café" = { match = "exact"; returnStatus = 202; };
+        locations."/café" = { match = "exact"; returnStatus = 418; };
       };
     };
     systemd.services.backend = {
@@ -132,8 +132,8 @@ pkgs.testers.runNixOSTest {
     assert edge.succeed(words + "/word/one") == "204"
     assert edge.succeed(words + "/word") == "204"
     assert edge.succeed(words + "/words") == "410"
-    assert edge.succeed(words + "/caf%C3%A9") == "202"
-    assert edge.succeed(words + "/caf%c3%a9") == "202"
+    assert edge.succeed(words + "/caf%C3%A9") == "418"
+    assert edge.succeed(words + "/caf%c3%a9") == "418"
     assert edge.succeed(words + "/caf%C3%A9x") == "404"
     patterns = "curl -sS -H 'Host: PATTERNS.test:8099' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099"
     assert edge.succeed(patterns + "/only") == "204"
