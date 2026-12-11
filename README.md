@@ -239,16 +239,20 @@ to route every request for the machine. Gate goes one step further: instead of
 generating a config file for a general-purpose proxy, it builds the proxy.
 
 ```mermaid
-flowchart TD
+flowchart LR
     subgraph build ["nixos-rebuild"]
+        direction TB
         A["services.gate"] --> B["Nix validation"]
         B --> C["Typed site tables"]
         C --> D["Route compiler"]
         C --> E["Pingora proxy"]
         D -->|"one DFA per host"| E
     end
-    E --> F["gate binary"]
-    F --> G["gate.service"]
+    subgraph run ["NixOS generation"]
+        direction BT
+        F["gate binary"] --> G["gate.service"]
+    end
+    build --> run
 ```
 
 - **Nix evaluation** merges declarations from every module, resolves references
