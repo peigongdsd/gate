@@ -18,6 +18,7 @@ let
   flag = opt types.bool false;
   text = opt types.str "";
   optionalText = opt (types.nullOr types.str) null;
+  sessionDuration = opt (types.strMatching "[1-9][0-9]{0,7}[smhd]");
   privatePath = types.addCheck types.str (
     s:
     lib.hasPrefix "/" s
@@ -477,6 +478,18 @@ in
       scopes = opt (types.listOf types.str) [
         "openid"
       ] "Scopes requested at login. Include `openid` and any scopes needed for identity or group claims.";
+      session = {
+        maxAge = sessionDuration "7d"
+          "Maximum session age since login. Refresh never extends this deadline. Use a positive duration such as 30m, 8h or 7d. Without refresh the ID token can expire sooner.";
+        idleTimeout = sessionDuration "24h"
+          "Expire a session after this much time without an authenticated request. WebSocket frames do not count as requests. Use a positive duration in s, m, h or d.";
+        refresh = {
+          enable = opt types.bool true
+            "Refresh identity on demand when the provider issues a refresh token. Gate stores the token encrypted and requires a fresh signed ID token to renew access.";
+          beforeExpiry = sessionDuration "2m"
+            "Start refreshing on the first request within this interval of ID token expiry. Gate limits the interval to half the token lifetime. Use a positive duration in s, m, h or d.";
+        };
+      };
       groupsClaim = text "Name of the ID token claim containing an array of group names. Required for requireAnyGroup.";
       signingAlgorithm = opt (types.enum [
         "RS256"

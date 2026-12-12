@@ -179,6 +179,11 @@ services.gate = {
 };
 ```
 
+If the provider issues refresh tokens, Gate renews the identity on demand
+and checks group membership again. The default session lasts up to seven
+days and expires after 24 hours of inactivity. See [session renewal](docs/operations.md#session-renewal)
+for provider requirements and timeout settings.
+
 The [complete OIDC example](example-proxy.nix) is a drop-in replacement for
 `proxy.nix`. Already running OAuth2 Proxy? Gate can keep using it through a
 forward-auth policy. See [Browser access](docs/operations.md#browser-access)

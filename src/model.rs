@@ -186,8 +186,15 @@ pub struct Pool {
     pub keepalive: u64,
     pub ws_idle: u64,
 }
+#[derive(Debug, Clone, Copy)]
+pub struct SessionPolicy {
+    pub max_age: i64,
+    pub idle: i64,
+    pub refresh_before: Option<i64>,
+}
 #[derive(Debug)]
 pub struct Provider {
+    pub session: SessionPolicy,
     pub name: Text,
     pub issuer: Text,
     pub client: Text,

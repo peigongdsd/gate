@@ -207,6 +207,9 @@ let
     { services.gate.virtualHosts."render.test".locations."/proxy".dropRequestHeaders = [ "Host" ]; }
     { services.gate.upstreams.first.endpoints = [ { address = "localhost"; } ]; }
     { services.gate.upstreams.first.tls.serverName = "upstream.test"; }
+    { services.gate.oidc.providers.external.session.maxAge = "7"; }
+    { services.gate.oidc.providers.external.session.idleTimeout = "0s"; }
+    { services.gate.oidc.providers.external.session.refresh.beforeExpiry = "-1m"; }
     { services.gate.oidc.providers.external.scopes = [ "profile" ]; }
     { services.gate.signedLinks.invalid.secretFile = "/nix/store/example/signing-key"; }
     { services.gate.accessPolicies.native.requireAnyGroup = [ "staff" ]; }
@@ -254,6 +257,8 @@ let
         let (callback, provider) = host.callbacks[0];
         assert_eq!(callback, "/login");
         assert_eq!(site.providers[provider.0].name, "external");
+        let policy = site.providers[provider.0].session;
+        assert_eq!((policy.max_age, policy.idle, policy.refresh_before), (604800, 86400, Some(120)));
         let Action::File(ref file) = routes[0].action else { panic!("file action") };
         assert_eq!(file.relative.as_bytes(), include_bytes!("${pkgs.writeText "value" literal}"));
         assert_eq!(std::fs::read_to_string(std::path::Path::new(file.root).join("example.txt")).unwrap(), "rendered file root");
@@ -328,6 +333,9 @@ assert builtins.all (
 assert !(builtins.tryEval (rust.string "line\nbreak")).success;
 assert builtins.getContext (rust.string (toString asset)) == builtins.getContext (toString asset);
 pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+  grep -F 'refresh_before: None' ${(evaluate {
+    services.gate.oidc.providers.external.session.refresh.enable = false;
+  }).config.system.build.gateSource}
   grep -F 'access_log: true' ${fixture.system.build.gateSource}
   grep -F 'access_log: false' ${(evaluate { services.gate.accessLog = false; }).config.system.build.gateSource}
   grep -F '"ts-alt"' ${tailConfig.system.build.gateSource}

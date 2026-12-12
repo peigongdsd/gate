@@ -77,6 +77,15 @@ pkgs.testers.runNixOSTest {
         edge.wait_until_succeeds("curl -fsS --cacert /run/fixture/ca.pem -o /dev/null " + base + "/_gate/oidc/start", timeout=15)
     with subtest("independent session state after restart"):
         edge.succeed(sessions + " verify")
+    with subtest("renew expired identities, rotate grants, enforce refreshed groups and handle outages"):
+        edge.succeed(sessions + " refresh", timeout=90)
+    with subtest("rotated and reusable grants still work after restart"):
+        edge.succeed("systemctl restart gate")
+        edge.wait_for_open_port(9443)
+        edge.succeed(sessions + " rotated")
+        edge.succeed("test -s /var/lib/gate/sessions.redb")
+        edge.fail("grep -aq 'fixture-grant-' /var/lib/gate/sessions.redb")
+        edge.fail("journalctl -u gate --no-pager | grep -q 'fixture-grant-'")
     assert edge.succeed(c + base + "/api") == "verified-operator"
     page = edge.succeed(c + base + "/_gate/oidc/logout")
     match = re.search("value='([^']+)'", page)

@@ -163,6 +163,58 @@ Register `https://login.example.net/oauth2/callback` with the provider. The call
 
 To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth.checkUrl` pointing at its internal auth endpoint and `forwardAuth.loginPath` pointing at the local sign-in route. An optional `forwardAuth.unixSocket` selects a Unix transport. A 2xx check admits the request. A 401 starts login on eligible routes and a 403 denies access. With `passIdentity`, the policy name is the issuer and the returned user is the subject. A protected route can set `passAuthorization = true` when an authenticated application also expects its own authorization header. The auth check itself receives the session cookies. Grant socket access via `services.gate.supplementaryGroups`.
 
+### Session renewal
+
+Gate can keep a browser signed in through a short ID token lifetime. These
+are the defaults for each provider.
+
+```nix
+services.gate.oidc.providers.company.session = {
+  maxAge = "7d";
+  idleTimeout = "24h";
+  refresh = {
+    enable = true;
+    beforeExpiry = "2m";
+  };
+};
+```
+
+Use a positive whole number followed by `s`, `m`, `h` or `d`. The maximum age
+runs from login. Only an authenticated request updates the idle timer. Both
+limits apply independently, and the provider can end the grant earlier.
+
+For a 15-minute ID token, the first protected request after minute 13 can
+renew the identity. If the browser stays quiet until minute 20, that request
+can still renew it. Gate makes no periodic requests on behalf of idle users.
+The refresh window is at most half the token's remaining lifetime when Gate
+receives it. An open WebSocket does not generate new authentication checks.
+A reconnect performs the same check as an HTTP request.
+
+The provider must issue a refresh token at login and a signed ID token on
+refresh. Check the provider's client settings and requested scopes. Gate
+does not add `offline_access` automatically. If no refresh token is issued
+or you set `refresh.enable = false`, the browser session ends by the initial
+ID token's expiry. Each hostname keeps its own opaque cookie, even when
+several hosts share a callback.
+
+- After a successful refresh, Gate applies the new groups to the waiting
+  requests. A user who lost a required group receives 403.
+- If the issuer rejects the grant or the new ID token is missing or invalid,
+  Gate ends that session. Eligible page loads start a new login. API requests
+  and WebSocket handshakes receive 401.
+- If the issuer is temporarily unavailable, an unexpired identity still
+  works. After ID token expiry, Gate returns 503 until it can refresh. A
+  three-second retry delay limits requests to the issuer. Logout remains local.
+
+Gate stores refresh tokens encrypted in the private session database. The
+encryption key derives from the provider's client secret. Protect both the
+secret and database backups. Rotating the client secret requires a new login
+when Gate next tries to renew an older grant.
+
+On upgrade, existing 0.3 sessions keep their previous deadlines. The next
+login can obtain a refresh token. A rollback to 0.3 cannot read the new
+session records and requires another sign-in.
+
 ## Routing and qualification
 
 Gate opens each configured file root on first use and keeps the directory handle until restart. Changes to files inside it are visible immediately. Restart Gate if you replace the root directory, change its symlink target or mount a different filesystem over it. Gate serves a single byte range on GET and sends the full representation for a multi-range request. HEAD returns the headers for the full file.

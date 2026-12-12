@@ -1,13 +1,19 @@
 use crate::{model::*, site::SITE};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use openidconnect::{
-    core::*, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl,
-    Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    core::*, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, NonceVerifier,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
 };
 use rand::{rngs::OsRng, RngCore};
+mod grant;
+mod refresh;
+mod session;
 mod store;
+use grant::{Grant, GrantKey};
 use serde::{Deserialize, Serialize};
+use session::{Key, Session};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -18,6 +24,15 @@ use std::{
 };
 use store::Store;
 use tokio::sync::Mutex;
+
+type Client = CoreClient<
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
 
 pub const SID: &str = "__Host-gate-session";
 pub const BROWSER: &str = "__Host-gate-browser";
@@ -88,6 +103,7 @@ struct Discovery {
 }
 
 struct Issuer {
+    grants: GrantKey,
     secret: ClientSecret,
     metadata: Mutex<Option<Discovery>>,
 }
@@ -96,6 +112,7 @@ pub struct Auth {
     db: Arc<Store>,
     http: reqwest::Client,
     issuers: HashMap<Text, Issuer>,
+    renewals: refresh::Flights,
 }
 impl Auth {
     pub fn open() -> Result<Option<Arc<Self>>> {
@@ -121,6 +138,7 @@ impl Auth {
             issuers.insert(
                 p.name,
                 Issuer {
+                    grants: GrantKey::derive(s)?,
                     secret: ClientSecret::new(s.into()),
                     metadata: Mutex::new(None),
                 },
@@ -129,6 +147,7 @@ impl Auth {
         Ok(Some(Arc::new(Self {
             db,
             issuers,
+            renewals: Default::default(),
             http: reqwest::Client::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
@@ -180,6 +199,14 @@ impl Auth {
         );
         Ok(m)
     }
+    async fn client(&self, p: &Provider) -> Result<Client> {
+        Ok(CoreClient::from_provider_metadata(
+            self.metadata(p).await?,
+            ClientId::new(p.client.into()),
+            Some(self.issuers[p.name].secret.clone()),
+        ))
+    }
+
     pub async fn start(
         &self,
         h: &Host,
@@ -191,12 +218,7 @@ impl Auth {
             target.starts_with('/') && !target.starts_with("//") && !target.contains('\\'),
             "invalid target"
         );
-        let client = CoreClient::from_provider_metadata(
-            self.metadata(p).await?,
-            ClientId::new(p.client.into()),
-            Some(self.issuers[p.name].secret.clone()),
-        )
-        .set_redirect_uri(redirect_uri(h, p)?);
+        let client = self.client(p).await?.set_redirect_uri(redirect_uri(h, p)?);
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut request = client
             .authorize_url(
@@ -251,71 +273,115 @@ impl Auth {
         let code = direct_code
             .or(tx.code)
             .context("missing authorization code")?;
-        let client = CoreClient::from_provider_metadata(
-            self.metadata(p).await?,
-            ClientId::new(p.client.into()),
-            Some(self.issuers[p.name].secret.clone()),
-        )
-        .set_redirect_uri(redirect_uri(h, p)?);
+        let client = self.client(p).await?.set_redirect_uri(redirect_uri(h, p)?);
         let tokens = client
             .exchange_code(AuthorizationCode::new(code))?
             .set_pkce_verifier(PkceCodeVerifier::new(tx.verifier))
             .request_async(&self.http)
             .await
             .map_err(|_| provider_failure(p, "exchange", "code exchange failed"))?;
-        let token = tokens
-            .extra_fields()
-            .id_token()
-            .context("missing ID token")?;
-        let verifier = client
-            .id_token_verifier()
-            .set_allowed_algs([match p.signing_algorithm {
-                SigningAlgorithm::ES256 => CoreJwsSigningAlgorithm::EcdsaP256Sha256,
-                SigningAlgorithm::RS256 => CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-            }]);
-        let claims = token.claims(&verifier, &Nonce::new(tx.nonce))?;
-        ensure!(
-            claims
-                .authorized_party()
-                .is_none_or(|v| v.as_str() == p.client),
-            "incorrect authorized party"
-        );
-        let raw = token.to_string();
-        let payload = raw.split('.').nth(1).context("missing claims")?;
-        let obj: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
-        let groups = serde_json::from_value(obj.get(p.groups_claim).cloned().unwrap_or_default())
-            .unwrap_or_default();
+        let verified = verify(&client, p, &tokens, &Nonce::new(tx.nonce.clone()))?;
         let identity = Identity {
-            subject: claims.subject().to_string(),
+            subject: verified.subject,
             issuer: p.issuer.into(),
-            groups,
+            groups: verified.groups,
             csrf: random(),
         };
         let sid = random();
-        let exp = claims.expiration().timestamp().min(now() + 8 * 3600);
-        ensure!(exp > now(), "expired");
-        let site = binding(h, p);
-        let session = sid.clone();
-        self.storage(move |db| db.create_session(&session, &site, &identity, exp))
+        let key = Key::new(h, p, &sid);
+        let started = now();
+        let hard = started + p.session.max_age;
+        let grant = tokens
+            .refresh_token()
+            .filter(|rt| {
+                p.session.refresh_before.is_some()
+                    && !rt.secret().is_empty()
+                    && verified.expires < hard
+            })
+            .map(|rt| {
+                self.issuers[p.name].grants.seal(
+                    &key,
+                    &Grant {
+                        token: rt.clone(),
+                        nonce: tx.nonce,
+                        auth_time: verified.auth_time,
+                        azp: verified.azp,
+                    },
+                )
+            })
+            .transpose()?;
+        let expires = if grant.is_some() {
+            hard
+        } else {
+            hard.min(verified.expires)
+        };
+        ensure!(expires > started, "expired");
+        let before = p.session.refresh_before.filter(|_| grant.is_some());
+        let session = Session::new(identity, started, verified.expires, before);
+        self.storage(move |db| db.create_session(&key, &session, expires, grant.as_deref()))
             .await?;
-        Ok((tx.target, cookie(SID, &sid, exp - now())))
+        Ok((tx.target, cookie(SID, &sid, expires - now())))
     }
-    pub async fn identity(
-        &self,
-        h: &Host,
-        p: &Provider,
-        sid: Option<&str>,
-    ) -> Result<Option<Identity>> {
-        let Some(s) = sid else { return Ok(None) };
-        let id = s.to_owned();
-        let site = binding(h, p);
-        self.storage(move |db| db.identity(&id, &site)).await
+
+    pub async fn logout_csrf(&self, h: &Host, p: &Provider, sid: &str) -> Result<Option<String>> {
+        let key = Key::new(h, p, sid);
+        self.storage(move |db| db.logout_csrf(&key)).await
     }
-    pub async fn logout(&self, sid: &str, identity: &Identity, csrf: &str) -> Result<()> {
-        if csrf != identity.csrf {
-            bail!("invalid csrf token")
-        }
-        let session = sid.to_owned();
-        self.storage(move |db| db.logout(&session)).await
+
+    pub async fn logout(&self, sid: &str) -> Result<()> {
+        let id = hash(sid);
+        self.storage(move |db| db.logout(&id)).await
     }
+}
+
+struct Verified {
+    subject: String,
+    groups: Vec<String>,
+    expires: i64,
+    auth_time: Option<i64>,
+    azp: bool,
+}
+
+// Initial and renewed identities go through the same signature, issuer,
+// audience, authorized-party and expiration checks. Only the nonce rules differ.
+fn verify(
+    client: &Client,
+    p: &Provider,
+    tokens: &CoreTokenResponse,
+    nonce: impl NonceVerifier,
+) -> Result<Verified> {
+    let token = tokens
+        .extra_fields()
+        .id_token()
+        .context("missing ID token")?;
+    let verifier = client
+        .id_token_verifier()
+        .set_allowed_algs([match p.signing_algorithm {
+            SigningAlgorithm::ES256 => CoreJwsSigningAlgorithm::EcdsaP256Sha256,
+            SigningAlgorithm::RS256 => CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+        }]);
+    let claims = token.claims(&verifier, nonce)?;
+    ensure!(
+        claims
+            .authorized_party()
+            .is_none_or(|v| v.as_str() == p.client),
+        "incorrect authorized party"
+    );
+    let groups = if p.groups_claim.is_empty() {
+        Vec::new()
+    } else {
+        let raw = token.to_string();
+        let payload = raw.split('.').nth(1).context("missing claims")?;
+        let mut obj: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload)?)?;
+        obj.get_mut(p.groups_claim)
+            .and_then(|v| serde_json::from_value(v.take()).ok())
+            .unwrap_or_default()
+    };
+    Ok(Verified {
+        subject: claims.subject().to_string(),
+        groups,
+        expires: claims.expiration().timestamp(),
+        auth_time: claims.auth_time().map(|t| t.timestamp()),
+        azp: claims.authorized_party().is_some(),
+    })
 }

@@ -351,6 +351,58 @@ list of string
 ]
 ```
 
+## services\.gate\.oidc\.providers\.\<name>\.session\.idleTimeout
+
+Expire a session after this much time without an authenticated request\. WebSocket frames do not count as requests\. Use a positive duration in s, m, h or d\.
+
+*Type:*
+string matching the pattern \[1-9]\[0-9]{0,7}\[smhd]
+
+*Default:*
+
+```nix
+"24h"
+```
+
+## services\.gate\.oidc\.providers\.\<name>\.session\.maxAge
+
+Maximum session age since login\. Refresh never extends this deadline\. Use a positive duration such as 30m, 8h or 7d\. Without refresh the ID token can expire sooner\.
+
+*Type:*
+string matching the pattern \[1-9]\[0-9]{0,7}\[smhd]
+
+*Default:*
+
+```nix
+"7d"
+```
+
+## services\.gate\.oidc\.providers\.\<name>\.session\.refresh\.enable
+
+Refresh identity on demand when the provider issues a refresh token\. Gate stores the token encrypted and requires a fresh signed ID token to renew access\.
+
+*Type:*
+boolean
+
+*Default:*
+
+```nix
+true
+```
+
+## services\.gate\.oidc\.providers\.\<name>\.session\.refresh\.beforeExpiry
+
+Start refreshing on the first request within this interval of ID token expiry\. Gate limits the interval to half the token lifetime\. Use a positive duration in s, m, h or d\.
+
+*Type:*
+string matching the pattern \[1-9]\[0-9]{0,7}\[smhd]
+
+*Default:*
+
+```nix
+"2m"
+```
+
 ## services\.gate\.oidc\.providers\.\<name>\.sharedCallback
 
 Register one callback for several hosts\. By default each host receives its own callback at ` /_gate/oidc/callback `\.

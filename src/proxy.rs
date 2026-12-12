@@ -273,7 +273,7 @@ impl Gateway {
             }
             ("GET" | "POST", "/_gate/oidc/logout") => {
                 let sid = one_cookie(&req.headers, auth::SID).unwrap_or_default();
-                let me = match a.identity(h, p, Some(&sid)).await {
+                let expected = match a.logout_csrf(h, p, &sid).await {
                     Ok(Some(i)) => i,
                     Ok(None) => return reply(s, 401, &[], "").await,
                     Err(_) => return unavailable(s, h, "session_read").await,
@@ -282,7 +282,7 @@ impl Gateway {
                     let html = format!(
                         "<form method=post><input type=hidden name=csrf value='{}'>\
                          <button>Sign out</button></form>",
-                        me.csrf
+                        expected
                     );
                     let headers = [
                         ("content-type", "text/html; charset=utf-8"),
@@ -305,10 +305,10 @@ impl Gateway {
                 }
                 let csrf =
                     param(std::str::from_utf8(&data).unwrap_or(""), "csrf").unwrap_or_default();
-                if csrf != me.csrf {
+                if csrf != expected {
                     return reply(s, 403, &[], "").await;
                 }
-                if a.logout(&sid, &me, &csrf).await.is_err() {
+                if a.logout(&sid).await.is_err() {
                     return unavailable(s, h, "logout").await;
                 }
                 reply(

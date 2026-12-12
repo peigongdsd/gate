@@ -50,6 +50,15 @@
       clientSecretFile = "/run/secrets/dashboard-oidc";
       scopes = [ "openid" "profile" "groups" ];
       groupsClaim = "groups";
+      # A protected request can renew the identity before or after ID token expiry.
+      session = {
+        maxAge = "7d";
+        idleTimeout = "24h";
+        refresh = {
+          enable = true;
+          beforeExpiry = "2m";
+        };
+      };
     };
 
     accessPolicies = {

@@ -206,6 +206,13 @@ let
       table_prefixes = strings (lib.unique h.routing.tablePrefixes);
       inherit routes;
     };
+  seconds =
+    duration:
+    let
+      parts = builtins.match "([0-9]+)([smhd])" duration;
+      scale = { s = 1; m = 60; h = 3600; d = 86400; };
+    in
+    toString (lib.toInt (builtins.head parts) * scale.${builtins.elemAt parts 1});
   provider =
     name: p:
     struct "Provider" {
@@ -215,6 +222,14 @@ let
       credential = quote ("oidc-" + name);
       scopes = strings p.scopes;
       groups_claim = quote p.groupsClaim;
+      session = struct "SessionPolicy" {
+        max_age = seconds p.session.maxAge;
+        idle = seconds p.session.idleTimeout;
+        refresh_before = if p.session.refresh.enable then
+          "Some(${seconds p.session.refresh.beforeExpiry})"
+        else
+          "None";
+      };
       signing_algorithm = "SigningAlgorithm::${p.signingAlgorithm}";
       callback = if p.sharedCallback == null then "None" else
         "Some(${struct "SharedCallback" {

@@ -24,6 +24,14 @@ key = serialization.load_pem_private_key((root / "server.key").read_bytes(), Non
 if ALG == "ES256":
     key = ec.generate_private_key(ec.SECP256R1())
 transactions = {}
+grants = {}
+grant_lock = threading.Lock()
+# Only the renewal tests opt into short-lived tokens and controlled responses.
+renewals = {
+    "rotate", "reuse", "groups", "revoked", "unavailable", "race",
+    "other-subject", "bad-nonce", "missing-id", "shared", "disconnect", "socket",
+    "changed-auth-time", "missing-azp",
+}
 
 
 def enc(b):
@@ -203,19 +211,65 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, hashlib.sha256(body).hexdigest(), "text/plain")
             return
         q = parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())
-        code = q.get("code", [""])[0]
-        tx, subject = transactions.pop(code, (None, None))
-        if (
-            not tx
-            or self.headers.get("Authorization")
-            != "Basic " + base64.b64encode(f"{CLIENT}:fixture-pass".encode()).decode()
-            or enc(hashlib.sha256(q["code_verifier"][0].encode()).digest())
-            != tx["code_challenge"][0]
-            or q.get("redirect_uri") != [CALLBACK]
-        ):
+        if (urlparse(self.path).path != urlparse(ISS).path + "/token"
+                or self.headers.get("Authorization")
+                != "Basic " + base64.b64encode(f"{CLIENT}:fixture-pass".encode()).decode()):
+            self.answer(401, '{}')
+            return
+        if q.get("grant_type") == ["authorization_code"]:
+            tx, subject = transactions.pop(q.get("code", [""])[0], (None, None))
+            if (
+                not tx
+                or enc(hashlib.sha256(q["code_verifier"][0].encode()).digest())
+                != tx["code_challenge"][0]
+                or q.get("redirect_uri") != [CALLBACK]
+            ):
+                self.answer(400, "{}")
+                return
+            tx["login_time"] = int(time.time())
+            generation = 0
+        elif q.get("grant_type") == ["refresh_token"]:
+            with grant_lock:
+                old = q["refresh_token"][0]
+                grant = grants.get(old)
+                if not grant:
+                    self.answer(400, '{"error":"invalid_grant"}')
+                    return
+                tx, subject, generation = grant
+                with (root / f"renewed-{subject}").open("ab") as f:
+                    f.write(b"x")
+                if subject == "unavailable" and (root / "issuer-down").exists():
+                    self.answer(503, '{"error":"temporarily_unavailable"}')
+                    return
+                if subject != "reuse":
+                    del grants[old]
+            if subject == "revoked":
+                self.answer(400, '{"error":"invalid_grant"}')
+                return
+            if subject in {"race", "disconnect"}:
+                deadline = time.monotonic() + 8
+                while not (root / f"release-{subject}").exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+            if subject == "rotate":
+                time.sleep(0.25)
+        else:
             self.answer(400, "{}")
             return
+
         now = int(time.time())
+        response = dict(access_token="fixture", token_type="Bearer")
+        ttl = 6 if subject == "no-grant" else 600
+        if subject in renewals:
+            if generation == 0 or subject in {"rotate", "reuse"}:
+                ttl = 6
+            grant = (tx, subject, generation + 1)
+            with grant_lock:
+                if generation and subject == "reuse":
+                    grants[old] = grant
+                else:
+                    handle = "fixture-grant-" + secrets.token_urlsafe(32)
+                    response["refresh_token"] = handle
+                    grants[handle] = grant
         payload = dict(
             iss=ISS,
             sub=subject,
@@ -224,10 +278,25 @@ class Handler(BaseHTTPRequestHandler):
             email="fixture@example.test",
             email_verified=True,
             iat=now,
-            exp=now + 600,
+            exp=now + ttl,
             nonce=tx["nonce"][0],
             groups=["operators"],
         )
+        if subject in {"shared", "changed-auth-time", "missing-azp"}:
+            payload.update(azp=CLIENT, auth_time=tx["login_time"])
+        if generation:
+            if subject == "changed-auth-time":
+                payload["auth_time"] += 1
+            if subject == "missing-azp":
+                del payload["azp"]
+            if subject != "shared":
+                del payload["nonce"]
+            if subject == "other-subject":
+                payload["sub"] = "different"
+            if subject == "bad-nonce":
+                payload["nonce"] = "wrong"
+            if subject == "groups":
+                payload["groups"] = ["admins"]
         msg = segment(dict(alg=ALG, kid="test")) + "." + segment(payload)
         if ALG == "ES256":
             r, s = utils.decode_dss_signature(
@@ -237,12 +306,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             signature = key.sign(msg.encode(), padding.PKCS1v15(), hashes.SHA256())
         token = msg + "." + enc(signature)
-        self.answer(
-            200,
-            json.dumps(
-                dict(access_token="fixture", token_type="Bearer", id_token=token)
-            ),
-        )
+        if not generation or subject != "missing-id":
+            response["id_token"] = token
+        self.answer(200, json.dumps(response))
 
 
 if PORT == 9444:

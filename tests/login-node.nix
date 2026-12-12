@@ -85,6 +85,11 @@
       clientId = "gate";
       clientSecretFile = "/run/fixture/client-secret";
       groupsClaim = "groups";
+      session = {
+        maxAge = "1h";
+        idleTimeout = "10m";
+        refresh.beforeExpiry = "1s";
+      };
     };
     oidc.providers.shared = {
       issuer = "https://id.test:9445/oauth2/openid/gate";
@@ -206,6 +211,11 @@
           };
         }
       ];
+      locations."/protected-ws" = {
+        proxyTo = "app";
+        websocket = true;
+        rewritePath = "/ws";
+      };
       locations."/ws" = {
         access = "public";
         proxyTo = "app";
