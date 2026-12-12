@@ -147,7 +147,7 @@ let
     services.nebula.networks.office.enable = true;
     services.gate = {
       transports.alias = lab;
-      transports.work = { type = "nebula"; network = "office"; };
+      transports.office.type = "nebula";
       listeners.reports = {
         transport = "alias";
         protocol = "https";
@@ -155,7 +155,7 @@ let
         openFirewall = true;
       };
       listeners.work = {
-        transport = "work";
+        transport = "office";
         protocol = "https";
         port = 8443;
         openFirewall = true;
@@ -349,7 +349,10 @@ assert rejects (lib.recursiveUpdate (scoped "yggdrasil") {
 assert rejects (scoped "nebula") "named services.gate.transports";
 assert rejectsResearch (lib.recursiveUpdate nebula {
   services.gate.transports.research.network = null;
-}) "network must name";
+}) "services.nebula.networks.research.enable";
+assert (evaluate (lib.recursiveUpdate networks {
+  services.gate.transports.office.network = "office";
+})).config.system.build.gateSource == networksConfig.system.build.gateSource;
 assert rejectsResearch (withNet { settings.tun.disabled = true; }) "services.nebula.networks.lab.settings.tun.disabled";
 assert rejectsResearch (withNet { tun.device = ""; }) "services.nebula.networks.lab.tun.device";
 assert networkRules."nebula.lab".allowedTCPPorts == [ 8443 9443 ];

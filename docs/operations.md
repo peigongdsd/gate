@@ -69,7 +69,7 @@ services.gate.transports = {
 | --- | --- | --- |
 | `device` (default) | Set `interfaces` to one or more distinct Linux device names. | Set `addresses` to one or more IPv4 or IPv6 addresses. |
 | `tailscale` | Enable `services.tailscale` with a kernel `interfaceName`. Gate rejects userspace mode and `--tun` overrides. | IPv4 and IPv6. |
-| `nebula` | Set `network` to an enabled entry in `services.nebula.networks` with an enabled TUN. | Defaults to `[ "0.0.0.0" ]`. Set `addresses` on the transport to include IPv6. |
+| `nebula` | Selects the enabled `services.nebula.networks` entry with the same name as the transport. Set `network` to select a different entry. Its TUN must be enabled. | Defaults to `[ "0.0.0.0" ]`. Set `addresses` on the transport to include IPv6. |
 | `yggdrasil` | Enable `services.yggdrasil` with a fixed `settings.IfName`, such as `"ygg0"`. Gate rejects missing, empty, null, `auto` and `none` values. | IPv6 only. |
 
 For direct IP listeners, leave `transport` at its default of `"ip"` and set
@@ -79,11 +79,12 @@ The shortcuts `transport = "tailscale";` and `transport = "yggdrasil";`
 use the same bindings as their named equivalents. Gate reserves the names
 `ip`, `tailscale`, `yggdrasil` and `nebula`.
 
-**Upgrading Nebula listeners from 0.3.0.** Move the old
-`listeners.<name>.nebula.network` value to `transports.<name>.network`.
-Move any explicit addresses and readiness setting with it. For example,
-a listener using the `lab` network can use the `research` transport above
-with `transport = "research";`. NixOS normally names the interface
+**Upgrading Nebula listeners from 0.3.0.** For a listener with
+`nebula.network = "lab";`, remove that option, declare
+`services.gate.transports.lab.type = "nebula";` and change the listener to
+`transport = "lab";`. Move any explicit addresses and readiness setting to
+the transport. To give the transport a different name, use an explicit
+`network` as in `research` above. NixOS normally names the interface
 `nebula.lab`. Gate honors `settings.tun.dev` and `settings.tun.disabled`
 over `tun.device` and `tun.disable`.
 

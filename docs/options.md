@@ -265,7 +265,7 @@ false
 
 ## services\.gate\.listeners\.\<name>\.transport
 
-Use ip, tailscale, yggdrasil or the name of a services\.gate\.transports entry\. For Nebula, define a named transport with type nebula and select its network there\.
+Use ip, tailscale, yggdrasil or the name of a services\.gate\.transports entry\. For Nebula, define a named transport with type nebula\.
 
 *Type:*
 string
@@ -517,7 +517,7 @@ list of string
 
 ## services\.gate\.transports\.\<name>\.network
 
-Name of an enabled services\.nebula\.networks entry with a fixed TUN device\. Required only for type nebula\.
+Override the Nebula network name\. By default Gate looks up the transport name in services\.nebula\.networks\. The network must be enabled with a fixed TUN device\. Only valid for type nebula\.
 
 *Type:*
 null or string

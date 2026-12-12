@@ -383,14 +383,14 @@ in
     transports = collection {
       type = opt (types.enum [ "device" "tailscale" "nebula" "yggdrasil" ]) "device"
         "Bind to explicit devices or use the kernel interface of an enabled NixOS network service. Gate leaves network management to that service.";
-      network = optionalText "Name of an enabled services.nebula.networks entry with a fixed TUN device. Required only for type nebula.";
+      network = optionalText "Override the Nebula network name. By default Gate looks up the transport name in services.nebula.networks. The network must be enabled with a fixed TUN device. Only valid for type nebula.";
       interfaces = list "Distinct Linux interfaces to bind. Required for type device. Other types derive their interface from NixOS.";
       addresses = list "IPv4 or IPv6 addresses to bind on each interface, without brackets. Required for device, optional for nebula (defaults to 0.0.0.0). Omit for tailscale (dual stack) and yggdrasil (IPv6).";
       requiredForReadiness = flag "Wait for every device and socket of listeners using this transport before notifying systemd. By default missing devices retry in the background.";
     } "Reusable network bindings for listeners. The names ip, tailscale, nebula and yggdrasil are reserved.";
     listeners = collection {
       transport = opt types.str "ip"
-        "Use ip, tailscale, yggdrasil or the name of a services.gate.transports entry. For Nebula, define a named transport with type nebula and select its network there.";
+        "Use ip, tailscale, yggdrasil or the name of a services.gate.transports entry. For Nebula, define a named transport with type nebula.";
       interfaces = list "Limit IP sockets to these Linux interfaces. An empty list accepts all interfaces. Omit for other transports.";
       addresses = list "IPv4 or IPv6 addresses without brackets. Required for ip. Other transports supply their own addresses.";
       requiredForReadiness = flag "Wait for all interfaces on a device-bound IP listener or preset before notifying systemd. By default retry in the background. For named transports set this on the transport instead. Unscoped IP listeners are always required.";

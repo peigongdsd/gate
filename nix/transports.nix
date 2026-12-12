@@ -118,7 +118,7 @@ let
       tun = net.settings.tun or { };
       name = tun.dev or net.tun.device;
     in
-    if network == null || network == "" then
+    if network == "" then
       { error = "network must name an enabled services.nebula.networks entry"; }
     else if net == null || !net.enable then
       { error = "requires ${path}.enable"; }
@@ -130,7 +130,7 @@ let
       device name (if addresses == [ ] then [ "0.0.0.0" ] else addresses);
 
   resolveTransport =
-    t:
+    name: t:
     if t.type != "nebula" && t.network != null then
       { error = "network is only valid for type nebula"; }
     else if t.type == "device" then
@@ -141,7 +141,7 @@ let
     else if t.interfaces != [ ] then
       { error = "type ${t.type} supplies its own interface. Omit interfaces"; }
     else if t.type == "nebula" then
-      nebula t.network t.addresses
+      nebula (lib.defaultTo name t.network) t.addresses
     else if t.addresses != [ ] then
       { error = "type ${t.type} supplies its own addresses. Omit addresses"; }
     else
@@ -151,7 +151,7 @@ let
     if builtins.elem name reserved || name == "" then
       { error = "name is empty or reserved by Gate"; }
     else
-      resolveTransport t // { inherit (t) requiredForReadiness; }
+      resolveTransport name t // { inherit (t) requiredForReadiness; }
   ) cfg.transports;
 
   resolveListener =
@@ -163,7 +163,7 @@ let
     if transport == "ip" then
       validate l
     else if transport == "nebula" then
-      { error = "use a named services.gate.transports entry with type nebula and a network"; }
+      { error = "use a named services.gate.transports entry with type nebula"; }
     else if l.interfaces != [ ] || l.addresses != [ ] then
       { error = "transport ${transport} supplies its own binding. Omit interfaces and addresses"; }
     else if presets ? ${transport} then

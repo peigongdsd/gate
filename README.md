@@ -243,13 +243,14 @@ each virtual host selects the listeners that serve it.
 For example, suppose NixOS already runs two Nebula networks, `lab` and
 `office`. Both can serve HTTPS on port 443 because each has its own
 interface. A second service on the lab network can reuse the same transport
-on port 8443.
+on port 8443. Gate uses the transport name to select the Nebula network
+unless you set `network` explicitly.
 
 ```nix
 services.gate = {
   transports = {
     research = { type = "nebula"; network = "lab"; };
-    work = { type = "nebula"; network = "office"; };
+    office.type = "nebula";
   };
 
   listeners = {
@@ -266,7 +267,7 @@ services.gate = {
       openFirewall = true;
     };
     intranet = {
-      transport = "work";
+      transport = "office";
       protocol = "https";
       port = 443;
       openFirewall = true;
