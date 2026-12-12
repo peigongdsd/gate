@@ -328,6 +328,8 @@ assert builtins.all (
 assert !(builtins.tryEval (rust.string "line\nbreak")).success;
 assert builtins.getContext (rust.string (toString asset)) == builtins.getContext (toString asset);
 pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+  grep -F 'access_log: true' ${fixture.system.build.gateSource}
+  grep -F 'access_log: false' ${(evaluate { services.gate.accessLog = false; }).config.system.build.gateSource}
   grep -F '"ts-alt"' ${tailConfig.system.build.gateSource}
   grep -F 'required_for_readiness: false' ${namedConfig.system.build.gateSource}
   grep -F 'required_for_readiness: true' ${(evaluate (lib.recursiveUpdate office {

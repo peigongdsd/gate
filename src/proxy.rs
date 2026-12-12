@@ -349,6 +349,9 @@ impl ProxyHttp for Gateway {
         )
     }
     async fn logging(&self, session: &mut Session, _: Option<&pingora::Error>, ctx: &mut Context) {
+        if !SITE.access_log {
+            return;
+        }
         let status = session
             .response_written()
             .map(|h| h.status.as_u16())

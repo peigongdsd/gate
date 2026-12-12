@@ -215,6 +215,7 @@ pub struct Policy {
     pub identity: bool,
 }
 pub struct Site {
+    pub access_log: bool,
     pub listeners: &'static [Listener],
     pub hosts: &'static [Host],
     pub pools: &'static [Pool],

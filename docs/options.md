@@ -21,6 +21,19 @@ false
 true
 ```
 
+## services\.gate\.accessLog
+
+Log one access record per request\. Disable to reduce journal traffic on busy sites\. Operational warnings and errors remain enabled\.
+
+*Type:*
+boolean
+
+*Default:*
+
+```nix
+true
+```
+
 ## services\.gate\.accessPolicies
 
 Named rules referenced by host or route access\. The name ` public ` is reserved for anonymous access\.

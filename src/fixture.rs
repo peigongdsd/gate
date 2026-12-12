@@ -26,6 +26,7 @@ pub(crate) const fn route(path: Text, matcher: RouteMatch, action: Action) -> Ro
 }
 
 pub static SITE: Site = Site {
+    access_log: true,
     listeners: &[Listener {
         scope: Scope::Any,
         name: "local",

@@ -239,6 +239,7 @@ let
       identity = boolToString p.passIdentity;
     };
   site = struct "Site" {
+    access_log = boolToString cfg.accessLog;
     listeners = table listener cfg.listeners;
     hosts = table host cfg.virtualHosts;
     pools = table pool cfg.upstreams;

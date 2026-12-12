@@ -369,6 +369,8 @@ in
   imports = [ (import ./tailscale-certs.nix tailscaleCertDirectory) ];
   options.services.gate = {
     enable = lib.mkEnableOption "Gate compiled reverse proxy";
+    accessLog = opt types.bool true
+      "Log one access record per request. Disable to reduce journal traffic on busy sites. Operational warnings and errors remain enabled.";
     supplementaryGroups = list "Extra groups for the Gate service, for example to reach an upstream Unix socket.";
     signedLinks = collection {
       secretFile = req privatePath "Absolute path outside the Nix store to a signing secret loaded by systemd.";
