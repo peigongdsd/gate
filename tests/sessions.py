@@ -33,6 +33,11 @@ def request(i, url, *args, status=200, save=False):
     return target if 300 <= status < 400 else body
 
 
+def unavailable(i):
+    ready.wait(timeout=10)
+    request(i, APP + "/_gate/oidc/start", status=503)
+
+
 def login(i):
     original = f"{APP}/work?browser={i}"
     auth = request(i, original, "-H", "Accept: text/html", status=302, save=True)
@@ -80,6 +85,9 @@ def verify(i):
 
 ready = Barrier(len(BROWSERS))
 with ThreadPoolExecutor(max_workers=len(BROWSERS)) as pool:
+    if sys.argv[1] == "outage":
+        list(pool.map(unavailable, BROWSERS))
+        sys.exit(0)
     if sys.argv[1] == "login":
         list(pool.map(login, BROWSERS))
         # Two concurrent readers per browser, followed by mixed reads and logouts.

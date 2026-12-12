@@ -69,6 +69,12 @@ pkgs.testers.runNixOSTest {
         edge.succeed(sessions + " login")
     edge.succeed("systemctl restart gate")
     edge.wait_for_open_port(9443)
+    with subtest("a failed discovery is shared and the issuer can recover"):
+        edge.succeed("touch /run/fixture/fail-discovery")
+        edge.succeed(sessions + " outage")
+        assert edge.succeed("cat /run/fixture/discovery-attempts") == "x"
+        edge.succeed("rm /run/fixture/fail-discovery")
+        edge.wait_until_succeeds("curl -fsS --cacert /run/fixture/ca.pem -o /dev/null " + base + "/_gate/oidc/start", timeout=15)
     with subtest("independent session state after restart"):
         edge.succeed(sessions + " verify")
     assert edge.succeed(c + base + "/api") == "verified-operator"

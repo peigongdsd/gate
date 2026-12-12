@@ -81,9 +81,15 @@ struct Pending {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code: Option<String>,
 }
+struct Discovery {
+    valid_until: Instant,
+    // A failed discovery is shared briefly by all waiters for this issuer.
+    metadata: Option<CoreProviderMetadata>,
+}
+
 struct Issuer {
     secret: ClientSecret,
-    metadata: Mutex<Option<(Instant, CoreProviderMetadata)>>,
+    metadata: Mutex<Option<Discovery>>,
 }
 
 pub struct Auth {
@@ -138,22 +144,40 @@ impl Auth {
         tokio::task::spawn_blocking(move || f(&db)).await?
     }
     async fn metadata(&self, p: &Provider) -> Result<CoreProviderMetadata> {
-        let mut cache = self.issuers[p.name].metadata.lock().await;
-        if let Some((t, m)) = cache.as_ref() {
-            if t.elapsed() < Duration::from_secs(300) {
-                return Ok(m.clone());
-            }
-        }
-        let m = CoreProviderMetadata::discover_async(IssuerUrl::new(p.issuer.into())?, &self.http)
+        use tokio::time::{timeout_at, Instant as Clock};
+
+        // Bound the whole wait, including discovery and the JWKS request.
+        let deadline = Clock::now() + Duration::from_secs(10);
+        let mut cache = timeout_at(deadline, self.issuers[p.name].metadata.lock())
             .await
-            .map_err(|_| provider_failure(p, "discovery", "issuer discovery unavailable"))?;
+            .context("issuer discovery busy")?;
+        if let Some(entry) = cache.as_ref().filter(|c| Instant::now() < c.valid_until) {
+            return entry
+                .metadata
+                .clone()
+                .context("issuer discovery unavailable");
+        }
+        let metadata = timeout_at(deadline, self.discover(p))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let ttl = if metadata.is_some() { 300 } else { 3 };
+        *cache = Some(Discovery {
+            valid_until: Instant::now() + Duration::from_secs(ttl),
+            metadata: metadata.clone(),
+        });
+        metadata.ok_or_else(|| provider_failure(p, "discovery", "issuer discovery unavailable"))
+    }
+
+    async fn discover(&self, p: &Provider) -> Result<CoreProviderMetadata> {
+        let m = CoreProviderMetadata::discover_async(IssuerUrl::new(p.issuer.into())?, &self.http)
+            .await?;
         ensure!(
             m.authorization_endpoint().url().scheme() == "https"
                 && m.token_endpoint()
                     .is_some_and(|e| e.url().scheme() == "https"),
             "invalid issuer endpoints"
         );
-        *cache = Some((Instant::now(), m.clone()));
         Ok(m)
     }
     pub async fn start(
