@@ -159,18 +159,17 @@ async fn run(
             }
         }
     };
-    tokio::select! {
+    let aborted = tokio::select! {
         // Poll adoption before processing shutdown, even if it is already pending.
         biased;
         _ = &mut tcp => bail!("TCP listener stopped"),
-        _ = quic::accept(&ends, quic::socket(l)), if l.http3 => (),
-        _ = shutdown.wait_for(|v| *v) => (),
-        _ = changed => (),
-    }
-    for ep in ends {
-        ep.close(0u32.into(), b"listener stopped");
-    }
+        _ = ends.accept(plan, shutdown.clone()), if l.http3 => true,
+        _ = shutdown.wait_for(|v| *v) => false,
+        _ = changed => false,
+    };
+    drop(ends);
     let _ = stop.send(true);
     tcp.await;
+    ensure!(!aborted, "HTTP/3 listener stopped");
     Ok(())
 }

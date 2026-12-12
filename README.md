@@ -327,7 +327,7 @@ Things to know first:
 - **NixOS on Linux only.** Gate is configured through its NixOS module.
 - **Single host.** OIDC sessions are stored locally in redb. One native OIDC provider per virtual host.
 - **Restarts on route changes.** A new route or policy means a new binary and a service restart. Certificate renewals reload without one.
-- **HTTP/3 is experimental.** The version of Pingora we use [doesn't handle HTTP/3 natively](https://github.com/cloudflare/pingora/issues/905), so Gate accepts QUIC connections with Quinn and forwards requests to Pingora over a local Unix socket. We test this path in CI, but major HTTP/3 work is on hold pending native support in Pingora.
+- **HTTP/3 is experimental.** Gate accepts QUIC connections with Quinn and passes each request stream directly to the same Pingora proxy hooks used for TCP. The adapter uses a version-specific Pingora interface while [native HTTP/3 support](https://github.com/cloudflare/pingora/issues/95) is pending. See [HTTP/3 behavior](docs/operations.md#http3-behavior) for limitations.
 - **WebSockets use HTTP/1.1.** HTTP/3 carries ordinary request/response streaming.
 - **A typed routing model, not nginx syntax.** Port each application's routes deliberately, including auth callbacks, static aliases, WebSockets and custom headers.
 

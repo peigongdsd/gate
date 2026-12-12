@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.rfile.read(2)
             else:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            assert "X-Final" not in self.headers
             self.answer(200, hashlib.sha256(body).hexdigest(), "text/plain")
             return
         q = parse_qs(self.rfile.read(int(self.headers["content-length"])).decode())

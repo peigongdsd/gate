@@ -23,7 +23,6 @@ use std::{
 };
 pub struct Gateway {
     rules: Arc<crate::routes::Rules>,
-    bridge: bool,
     listener: &'static Listener,
     hosts: Arc<ListenerHosts>,
     auth: Option<Arc<Auth>>,
@@ -210,7 +209,6 @@ impl Gateway {
         listener: &'static Listener,
         hosts: Arc<ListenerHosts>,
         auth: Option<Arc<Auth>>,
-        bridge: bool,
         rules: Arc<crate::routes::Rules>,
     ) -> Self {
         Self {
@@ -218,7 +216,6 @@ impl Gateway {
             listener,
             hosts,
             auth,
-            bridge,
             balancers: SITE
                 .pools
                 .iter()
@@ -326,14 +323,7 @@ impl Gateway {
         }
     }
     fn peer(&self, s: &Session) -> Option<std::net::IpAddr> {
-        if self.bridge {
-            s.req_header()
-                .headers
-                .get("x-gate-peer")
-                .and_then(|v| v.to_str().ok()?.parse().ok())
-        } else {
-            s.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip())
-        }
+        s.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip())
     }
 }
 #[async_trait]

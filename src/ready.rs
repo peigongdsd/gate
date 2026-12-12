@@ -81,11 +81,6 @@ pub fn notify() -> Result<()> {
                     .listeners
                     .iter()
                     .all(|l| crate::device::ready(l.name, &l.scope))
-                && SITE
-                    .listeners
-                    .iter()
-                    .filter(|l| l.http3)
-                    .all(|l| crate::quic::socket(l).exists())
             {
                 if let Ok(sock) = UnixDatagram::unbound() {
                     if sock.send_to_addr(b"READY=1", &addr).is_ok() {

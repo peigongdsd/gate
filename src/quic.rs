@@ -1,25 +1,27 @@
-// HTTP/3 terminates on the public UDP port. A private per-listener Unix socket
-// sends every accepted request through exactly the same Pingora policy hooks.
-use crate::{device, ingress::Plan, model::Listener, tls};
+//! HTTP/3 uses the same listener policy and proxy pipeline as TCP. An
+//! endpoint belongs to one binding generation, the proxy to the listener.
+mod session;
+mod transport;
+
+use crate::{device, ingress::Plan, proxy::Gateway, routing::ListenerHosts, tls};
 use anyhow::{Context, Result};
-use bytes::{Buf, Bytes};
-use http_body_util::BodyExt;
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-pub fn socket(l: &Listener) -> PathBuf {
-    let index = crate::site::SITE
-        .listeners
-        .iter()
-        .position(|v| v.name == l.name)
-        .unwrap();
-    PathBuf::from(std::env::var_os("RUNTIME_DIRECTORY").unwrap_or_else(|| "/run/gate".into()))
-        .join(format!("h3-{index}.sock"))
+use pingora::{proxy::HttpProxy, server::ShutdownWatch};
+use std::{net::SocketAddr, sync::Arc};
+use tokio::task::JoinSet;
+
+pub struct Endpoints(Vec<quinn::Endpoint>);
+
+impl Drop for Endpoints {
+    fn drop(&mut self) {
+        for ep in &self.0 {
+            ep.close(0u32.into(), b"listener stopped");
+        }
+    }
 }
-pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Vec<quinn::Endpoint>> {
+
+pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Endpoints> {
     if !plan.listener.http3 {
-        return Ok(Vec::new());
+        return Ok(Endpoints(Vec::new()));
     }
     let provider = tls::provider()?.clone();
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -45,144 +47,101 @@ pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Vec<quinn::Endpoint>
                 Arc::new(quinn::TokioRuntime),
             )?)
         })
-        .collect()
+        .collect::<Result<_>>()
+        .map(Endpoints)
 }
 
-pub async fn accept(ends: &[quinn::Endpoint], bridge: PathBuf) {
-    let bridge: Arc<Path> = bridge.into();
-    futures_util::future::join_all(ends.iter().map(|ep| async {
-        while let Some(incoming) = ep.accept().await {
-            let bridge = bridge.clone();
-            tokio::spawn(async move {
-                if let Ok(conn) = incoming.await {
-                    let _ = serve(conn, bridge).await;
-                }
-            });
+impl Endpoints {
+    pub async fn accept(&self, plan: &Plan, shutdown: ShutdownWatch) {
+        let app = plan.http3.as_ref().expect("HTTP/3 proxy");
+        // Unexpected termination of any endpoint retires the entire binding.
+        let mut accepting = futures_util::stream::FuturesUnordered::new();
+        for ep in &self.0 {
+            accepting.push(accept_endpoint(ep, app, &plan.hosts, &shutdown));
         }
-    }))
-    .await;
+        futures_util::StreamExt::next(&mut accepting).await;
+    }
 }
 
-pub fn start(plan: &Plan) -> Result<()> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let ends = {
-        let _guard = rt.enter();
-        bind(plan, None)?
-    };
-    let path = socket(plan.listener);
-    std::thread::spawn(move || rt.block_on(accept(&ends, path)));
-    Ok(())
+fn completed(task: std::result::Result<Result<()>, tokio::task::JoinError>) {
+    match task {
+        Ok(Ok(())) => (),
+        Ok(Err(err)) => log::debug!("HTTP/3 stream or connection closed: {err}"),
+        Err(err) => log::error!("HTTP/3 task failed: {err}"),
+    }
 }
-async fn serve(conn: quinn::Connection, bridge: Arc<Path>) -> Result<()> {
-    let sni: Arc<str> = conn
+
+async fn accept_endpoint(
+    ep: &quinn::Endpoint,
+    app: &Arc<HttpProxy<Gateway>>,
+    hosts: &Arc<ListenerHosts>,
+    shutdown: &ShutdownWatch,
+) {
+    let mut connections = JoinSet::new();
+    let Ok(local) = ep.local_addr() else { return };
+    loop {
+        tokio::select! {
+            Some(result) = connections.join_next(), if !connections.is_empty() => completed(result),
+            next = ep.accept() => {
+                let Some(incoming) = next else { return };
+                let app = app.clone();
+                let hosts = hosts.clone();
+                let shutdown = shutdown.clone();
+                connections.spawn(async move {
+                    serve(incoming.await?, local, app, hosts, shutdown).await
+                });
+            }
+        }
+    }
+}
+
+async fn serve(
+    conn: quinn::Connection,
+    local: SocketAddr,
+    app: Arc<HttpProxy<Gateway>>,
+    hosts: Arc<ListenerHosts>,
+    shutdown: ShutdownWatch,
+) -> Result<()> {
+    let sni = conn
         .handshake_data()
-        .context("missing TLS handshake")?
-        .downcast::<quinn::crypto::rustls::HandshakeData>()
-        .ok()
-        .and_then(|d| d.server_name)
-        .context("missing SNI")?
-        .into();
+        .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|data| data.server_name)
+        .context("missing SNI")?;
+    let host = hosts.find(&sni).context("unrecognized SNI")?;
+    let cancel = transport::Cancellation::default();
     let mut h3 = h3::server::builder()
         .max_field_section_size(crate::MAX_HEADER_BYTES as u64)
-        .build(h3_quinn::Connection::new(conn.clone()))
+        .build(transport::Transport::new(conn.clone(), cancel.clone()))
         .await?;
-    while let Some(req) = h3.accept().await? {
-        let name = sni.clone();
-        let bridge = bridge.clone();
-        let peer = conn.remote_address().ip();
-        tokio::spawn(async move {
-            if let Ok((req, stream)) = req.resolve_request().await {
-                let _ = forward(req, stream, &bridge, &name, peer).await;
-            }
-        });
-    }
-    Ok(())
-}
-async fn forward(
-    req: http::Request<()>,
-    mut stream: h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
-    bridge: &Path,
-    sni: &str,
-    peer: std::net::IpAddr,
-) -> Result<()> {
-    let Some(authority) = req.uri().authority().cloned() else {
-        stream
-            .send_response(http::Response::builder().status(400).body(())?)
-            .await?;
-        stream.finish().await?;
-        return Ok(());
-    };
-    if !authority.host().eq_ignore_ascii_case(sni)
-        || req.headers().get("host").is_some_and(|v| {
-            !v.as_bytes()
-                .eq_ignore_ascii_case(authority.as_str().as_bytes())
-        })
-        || req.uri().scheme_str() != Some("https")
-    {
-        stream
-            .send_response(http::Response::builder().status(421).body(())?)
-            .await?;
-        stream.finish().await?;
-        return Ok(());
-    }
-    let (mut send, mut recv) = stream.split();
-    let (mut parts, _) = req.into_parts();
-    parts.headers.insert("host", authority.as_str().parse()?);
-    parts
-        .headers
-        .insert("x-gate-peer", peer.to_string().parse()?);
-    parts.uri = parts
-        .uri
-        .path_and_query()
-        .context("missing request path")?
-        .as_str()
-        .parse()?;
-    parts.version = http::Version::HTTP_11;
-    let input = async_stream::try_stream! {
-       while let Some(mut b)=recv.recv_data().await?{yield hyper::body::Frame::data(b.copy_to_bytes(b.remaining()));}
-       if let Some(t)=recv.recv_trailers().await?{yield hyper::body::Frame::trailers(t);}
-    };
-    let input = http_body_util::StreamBody::new(input);
-    let (mut client, connection) = hyper::client::conn::http1::handshake(
-        hyper_util::rt::TokioIo::new(tokio::net::UnixStream::connect(bridge).await?),
-    )
-    .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-    let res = client
-        .send_request(http::Request::from_parts(
-            parts,
-            http_body_util::BodyExt::map_err(input, |e: h3::error::StreamError| e),
-        ))
-        .await?;
-    let (mut parts, mut body) = res.into_parts();
-    for name in [
-        "connection",
-        "keep-alive",
-        "upgrade",
-        "transfer-encoding",
-        "proxy-connection",
-    ] {
-        parts.headers.remove(name);
-    }
-    parts.version = http::Version::HTTP_3;
-    send.send_response(http::Response::from_parts(parts, ()))
-        .await?;
-    while let Some(frame) = body.frame().await {
-        let frame = frame?;
-        match frame.into_data() {
-            Ok(b) => send.send_data(b).await?,
-            Err(f) => {
-                if let Ok(t) = f.into_trailers() {
-                    send.send_trailers(t).await?
-                }
+    let mut streams = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(result) = streams.join_next(), if !streams.is_empty() => completed(result),
+            _ = conn.closed() => break,
+            req = h3.accept() => {
+                let Some(req) = req? else { break };
+                let stopped = cancel.take();
+                let host = host.clone();
+                let app = app.clone();
+                let shutdown = shutdown.clone();
+                let peer = conn.remote_address();
+                streams.spawn(async move {
+                    let process = async {
+                        let (request, stream) = req.resolve_request().await?;
+                        session::process(&app, &shutdown, request, stream, host, peer, local).await
+                    };
+                    tokio::pin!(process);
+                    tokio::select! {
+                        result = &mut process => result,
+                        // A clean acknowledgement can race with pool cleanup.
+                        result = stopped => match result {
+                            Ok(None) => process.await,
+                            _ => Ok(()),
+                        },
+                    }
+                });
             }
         }
     }
-    send.finish().await?;
     Ok(())
 }

@@ -110,19 +110,23 @@ to about 320 KB of Rust, and 4,096 compile as a table in under a second.
 
 ## Concurrency
 
-[Ingress](src/ingress.rs) registers once with Pingora. Its work-stealing runtime uses the smaller of 16 and the available CPU count. All TCP listeners and private HTTP/3 bridges share these workers. Each keeps its own gateway, hostname bindings, transport callbacks, compression settings, upstream connections and round-robin counters. Adding a listener adds accept tasks without allocating another Pingora worker pool. Busy listeners can compete for CPU time.
+[Ingress](src/ingress.rs) registers once with Pingora. Its work-stealing runtime uses the smaller of 16 and the available CPU count. TCP and QUIC share these workers. Every HTTP/3 listener has one long-lived proxy and upstream connector shared across its devices. Gate budgets idle upstream sockets across these connectors and the TCP services. Adding a listener adds accept tasks without allocating another Pingora worker pool. Busy listeners can compete for CPU time.
 
-An unrestricted listener uses Pingora's inherited TCP socket table and, for HTTP/3, a separate two-worker Quinn runtime. A failed bind on these listeners causes Gate to exit so systemd can restart it.
+An unrestricted listener binds its UDP endpoints before starting its Pingora TCP service. Gate checks the process's own listening TCP sockets for readiness. A failed unrestricted bind causes Gate to exit so systemd can restart it.
 
 [Binding resolution](nix/transports.nix) turns direct interfaces, custom transports and provider presets into the same typed scope. It also supplies the addresses and device names for overlap checks and firewall rules. An optional device reports its first binding result before readiness. A required one must be active on every configured address.
 
-[Device-bound listeners](src/device.rs) use Linux `SO_BINDTODEVICE` on both TCP and UDP before binding. Each interface gets its own Pingora descriptor table because Pingora keys descriptors by address and port. This allows distinct interfaces to bind the same wildcard address and port. Device-bound Quinn endpoints share the ingress runtime. A listener's HTTP/3 bridge stays up across device changes.
+[Device-bound listeners](src/device.rs) use Linux `SO_BINDTODEVICE` on both TCP and UDP before binding. Each interface gets its own Pingora descriptor table because Pingora keys descriptors by address and port. This allows distinct interfaces to bind the same wildcard address and port. A binding becomes active after Gate binds TCP and any UDP sockets and verifies the interface index again. Device replacement retires the endpoints while retaining the listener's HTTP/3 proxy.
 
 A task checks each configured device's kernel index once a second. When the index disappears or changes, the task shuts down that device's accept loops and opens new sockets when the device returns. It never falls back to an unrestricted socket. `gate status` reports the state of each device and the loaded TLS hosts. The state lock is used only for transitions, readiness and status.
 
 ## Request handling
 
-TCP accepts HTTP/1.1 and negotiates HTTP/2 over TLS. An optional UDP endpoint accepts HTTP/3. QUIC verifies request authority against SNI and passes the request with its observed client address over a private listener-specific Unix socket. Both transports use Pingora's routing and authorization hooks.
+TCP accepts HTTP/1.1 and negotiates HTTP/2 over TLS. An optional UDP endpoint accepts HTTP/3. [QUIC ingress](src/quic.rs) resolves the TLS server name on the receiving listener. It records that binding in the request extensions and supplies Quinn's observed peer address through Pingora's session API. Both transports use the same authority, port, routing and authorization checks.
+
+[The HTTP/3 session](src/quic/session.rs) isolates Pingora 0.9.1's hidden custom session trait. It feeds decoded requests directly to `HttpServerApp::process_new_http` and streams body chunks back to Quinn. A confirmed request FIN lets Pingora omit chunked framing for an empty HTTP/1.1 upstream request. Trailers never enter the request header map.
+
+[The QUIC transport](src/quic/transport.rs) delegates control streams to h3-quinn. It accepts bidirectional streams directly to capture Quinn's `SendStream::stopped()` before h3 owns the stream. The observer stays paired with that request even when headers arrive out of order. It interrupts a pending proxy operation when the client cancels a response, including while the upstream is silent. The endpoint owns the connection tasks and each connection owns its stream tasks. Dropping an unfinished send stream explicitly resets it to prevent a partial response from receiving a clean FIN.
 
 TCP certificate selection, request authority and plaintext redirects use the receiving listener's hostname index. A TLS handshake records the name the client used, its canonical public port and the listener's HTTP/3 advertisement. An alias can therefore belong to different hosts on disjoint listeners. Gate checks the request authority and port, then normalizes the path before matching. Shared OIDC callbacks and reserved Gate endpoints are handled before application routing.
 
@@ -161,9 +165,35 @@ The following historical results cover the earlier move from linear scans to sta
 | 3 | 4 | 43.7 → 40.8 µs | 207 → 200 µs |
 | 128 | 1,024 | 55.4 → 42.2 µs | 231 → 214 µs |
 
-Each HTTP/3 stream opens a private Unix connection and runs an HTTP/1 bridge exchange. This gives QUIC the same Pingora policy path and backpressure as TCP. Comparing HTTP/2 and HTTP/3 under the same upstream load measures the cost of the two transport paths. Profiling Unix socket setup and stream forwarding can then identify the bridge’s share.
-
 The activity map uses a read/write lock for lookups, updates, snapshots and cleanup. Gate releases that lock before database I/O and identity decoding. When the map is full, a request for another session waits for redb's writer and checks for space again. If the map is still full, the request writes its timestamp alongside the batch in the same transaction. Requests for sessions already in the map can keep updating their timestamps during that wait.
+
+### HTTP/3 adapter measurements
+
+A loopback comparison used the bridge at `de262b7` and the direct adapter.
+Both release builds included the same temporary counter around each HTTP/3
+request task. One aioquic client reused one QUIC connection for four bursts.
+Each burst sent six groups of 16 simultaneous requests for 256 KiB responses.
+The HTTP/1.1 backend waited for all 16 requests before replying and closed
+each connection after sending its response. Gate access logging was disabled.
+Each burst was followed by two seconds idle.
+
+| Measurement | Unix bridge | Direct adapter |
+| --- | ---: | ---: |
+| Idle descriptors | 21 | 16 |
+| Descriptors with 16 upstreams held open | 69 | 32 |
+| Gate RSS after the fourth idle interval | 29.5 MiB | 23.2 MiB |
+| Mean Gate CPU seconds per GiB | 16.2 | 15.8 |
+| Median of four client p99 latencies | 449 ms | 463 ms |
+| Active request tasks one second after 16 cancellations | 16 | 0 |
+| Open upstreams one second after 16 cancellations | 16 | 0 |
+
+The per-request descriptor increase fell from three to one. The remaining
+descriptor is the upstream TCP connection. The cancellation check held all
+16 backends silent before headers, sent STOP_SENDING on each response stream
+and completed another request on the same connection. The [HTTP/3 VM
+checks](tests/http3.py) also cover cancellation mid-body. Timing varied on
+the shared host. These measurements support removing the socket pairs and
+show prompt cancellation, with no clear latency or CPU advantage.
 
 ## Compatibility and operating boundaries
 

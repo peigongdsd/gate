@@ -68,6 +68,21 @@ direct or preset listener. Gate exits on startup timeout after 25 seconds
 and systemd retries. The setting affects the initial readiness notification
 only. Healthy listeners keep serving if a device later disappears.
 
+## HTTP/3 behavior
+
+Set `http3 = true` on an HTTPS listener. Clients need UDP on the same port
+as TCP. Gate advertises HTTP/3 only for the receiving listener. A connection
+uses the same certificate cache, hostname and access rules as TCP. Reloading
+certificates affects subsequent handshakes.
+
+Requests and responses stream with backpressure. Cancelling a response ends
+its upstream exchange while other streams on the connection continue. An
+incomplete upstream response resets that stream. Gate consumes request
+trailers without forwarding them. The adapter can send response trailers
+provided by Pingora, but the pinned HTTP/1.1 upstream implementation discards
+chunked trailers. Applications that depend on trailers should account for
+this limitation. Use HTTP/1.1 for WebSocket upgrades.
+
 ## Tailscale listeners and certificates
 
 The [Tailscale example](../README.md#public-and-tailscale-sites-on-one-port) shares one port across

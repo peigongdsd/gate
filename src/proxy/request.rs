@@ -179,7 +179,7 @@ impl Gateway {
     fn bind_host(&self, s: &Session) -> std::result::Result<BoundRequest, u16> {
         let req = s.req_header();
         let authority = request_authority(&req.headers, &req.uri)?;
-        let bound = if self.listener.https && !self.bridge {
+        let bound = if self.listener.https {
             crate::tls::negotiated(s).filter(|h| h.name.eq_ignore_ascii_case(authority.host()))
         } else {
             self.hosts.find(authority.host())

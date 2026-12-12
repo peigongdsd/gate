@@ -182,6 +182,9 @@ pub fn command(cmd: u8) -> Result<()> {
     Ok(())
 }
 pub fn negotiated(s: &pingora::proxy::Session) -> Option<&BoundHost> {
+    if s.is_custom() {
+        return s.req_header().extensions.get::<BoundHost>();
+    }
     s.digest()?
         .ssl_digest
         .as_ref()?

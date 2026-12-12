@@ -242,7 +242,7 @@ c.request("GET", "/hello?q=2")
 r = c.getresponse()
 assert (r.status, r.getheader("Location")) == (307, "https://app.test:9443/hello?q=2")
 c.close()
-# Check query preservation and the inclusive body limit over TCP and the QUIC bridge.
+# Check query preservation and the inclusive body limit over TCP and HTTP/3.
 for flag, version in [("--http1.1", "1.1"), ("--http2", "2"), ("--http3-only", "3")]:
     query = "?tag=one&tag=two&empty=&q=a%26b%3Fc%23d+e&next=/x?y"
     curl = ["curl", flag, "--cacert", "/run/fixture/ca.pem", "-sS", "--max-time", "10"]

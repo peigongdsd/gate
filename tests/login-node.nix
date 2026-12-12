@@ -147,6 +147,7 @@
       tls.serverName = if name == "wrong-name" then "unknown.test" else "id.test";
       tls.caFile = if name == "wrong-ca" then "/run/fixture/other.pem" else "/run/fixture/ca.pem";
     }) // {
+      probe.endpoints = [ { address = "127.0.0.1"; port = 8101; } ];
       app.endpoints = [ { address = "127.0.0.1"; port = 8100; } ];
     };
     virtualHosts."app.test" = {
@@ -165,6 +166,16 @@
       locations."/admin" = {
         access = "admin";
         proxyTo = "app";
+      };
+      locations."/probe" = {
+        proxyTo = "probe";
+        access = "public";
+        clientNetworks = [ "127.0.0.0/8" ];
+      };
+      locations."/offsite" = {
+        returnStatus = 204;
+        access = "public";
+        clientNetworks = [ "192.0.2.0/24" ];
       };
       locations."/inspect".access = "public";
       locations."/inspect".proxyTo = "app";
