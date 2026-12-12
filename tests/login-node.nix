@@ -195,6 +195,10 @@
           regex = "^/files/([a-z.]+)$";
           access = "public";
           signedLink = "files";
+          responseHeaders = {
+            Cache-Control = "private, max-age=60";
+            Vary = "Accept-Encoding";
+          };
           file = {
             root = "/run/fixture";
             relative = "$1";

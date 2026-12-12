@@ -178,10 +178,48 @@ impl Rules {
         })
         .await;
         let Ok(Ok((f, meta))) = open else {
+            if matches!(&open, Ok(Err(err)) if err.kind() == std::io::ErrorKind::Unsupported) {
+                static WARN: std::sync::Once = std::sync::Once::new();
+                WARN.call_once(|| log::warn!("static files require openat2 support"));
+            }
             return crate::proxy::reply(s, 404, &[], "").await;
         };
         send_file(s, f, meta, mime, file.download_name, response_headers).await
     }
+}
+
+fn strong_tag(tag: &[u8]) -> bool {
+    matches!(tag, [b'"', opaque @ .., b'"'] if opaque.iter().all(|&b| b > 0x20 && b != b'"' && b != 0x7f))
+}
+
+// If-None-Match uses weak comparison and allows commas inside quoted tags.
+fn matches_validator(mut field: &[u8], etag: &[u8]) -> bool {
+    let tag = etag.strip_prefix(b"W/").unwrap_or(etag);
+    if field.trim_ascii() == b"*" {
+        return true;
+    }
+    while !field.is_empty() {
+        field = field.trim_ascii_start();
+        if let Some(rest) = field.strip_prefix(b",") {
+            field = rest;
+            continue;
+        }
+        let value = field.strip_prefix(b"W/").unwrap_or(field);
+        let Some(end) = value
+            .strip_prefix(b"\"")
+            .and_then(|s| s.iter().position(|&c| c == b'"'))
+        else {
+            return false;
+        };
+        field = value[end + 2..].trim_ascii_start();
+        if !field.is_empty() && !field.starts_with(b",") {
+            return false;
+        }
+        if &value[..end + 2] == tag {
+            return true;
+        }
+    }
+    false
 }
 
 async fn send_file(
@@ -193,25 +231,61 @@ async fn send_file(
     response_headers: &[(Text, Text)],
 ) -> pingora::Result<bool> {
     let len = meta.len();
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let etag = format!("\"{modified:x}-{len:x}\"");
-    if s.req_header()
-        .headers
-        .get("if-none-match")
-        .is_some_and(|v| v == etag.as_str())
-    {
-        return crate::proxy::reply(s, 304, &[("etag", &etag)], "").await;
+    // A replacement can keep the same size and mtime. Include the Linux
+    // change timestamp and inode so a resumed download sees the new version.
+    use std::os::unix::fs::MetadataExt;
+    let etag = format!(
+        "\"{:x}-{:x}-{:x}-{len:x}\"",
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    );
+    let mut h = ResponseHeader::build(200, None)?;
+    h.insert_header("content-type", mime)?;
+    h.insert_header("etag", etag)?;
+    h.insert_header("accept-ranges", "bytes")?;
+    for &(k, v) in response_headers {
+        h.insert_header(k, v)?;
     }
-    // Serve one byte range only. Ignore multipart requests and Range on HEAD.
-    let mut ranges = s.req_header().headers.get_all("range").iter();
+    crate::proxy::advertise(s, &mut h)?;
+    let req = s.req_header();
+    let etag = h.headers[http::header::ETAG].as_bytes();
+    if req
+        .headers
+        .get_all("if-none-match")
+        .iter()
+        .any(|field| matches_validator(field.as_bytes(), etag))
+    {
+        // Revalidation must carry the cache policy of the selected file.
+        // Generic local replies deliberately impose no-store.
+        let mut cached = ResponseHeader::build(304, None)?;
+        for name in [
+            "etag",
+            "cache-control",
+            "expires",
+            "vary",
+            "content-location",
+            "date",
+            "last-modified",
+            "alt-svc",
+        ] {
+            if let Some(value) = h.headers.get(name) {
+                cached.insert_header(name, value.clone())?;
+            }
+        }
+        s.write_response_header(Box::new(cached), true).await?;
+        return Ok(true);
+    }
+    // Only a single strong tag can establish continuity. Gate does not
+    // generate a strong Last-Modified date, so dates get a full response.
+    let mut validators = req.headers.get_all("if-range").iter();
+    let resume = validators
+        .next()
+        .is_none_or(|v| validators.next().is_none() && strong_tag(etag) && v.as_bytes() == etag);
+    let mut ranges = req.headers.get_all("range").iter();
     let range = ranges
         .next()
-        .filter(|_| s.req_header().method == "GET" && ranges.next().is_none())
+        .filter(|_| resume && req.method == "GET" && ranges.next().is_none())
         .and_then(|v| v.to_str().ok())
         .and_then(|raw| raw.strip_prefix("bytes="))
         .filter(|raw| !raw.contains(','));
@@ -239,22 +313,19 @@ async fn send_file(
             )
             .await;
         };
-        (st, n, 206)
+        (st, n, 206u16)
     } else {
         (0, len, 200)
     };
-    let mut h = ResponseHeader::build(status, None)?;
-    h.insert_header("content-type", mime)?;
+    h.set_status(status)?;
     h.insert_header("content-length", count.to_string())?;
-    h.insert_header("etag", etag)?;
-    h.insert_header("accept-ranges", "bytes")?;
     if status == 206 {
         h.insert_header(
             "content-range",
             format!("bytes {start}-{}/{len}", start + count - 1),
         )?;
     }
-    if let Some(name) = download_name {
+    if let Some(name) = download_name.filter(|_| !h.headers.contains_key("content-disposition")) {
         let arg = crate::proxy::param(s.req_header().uri.query().unwrap_or(""), name);
         let filename = arg.as_deref().unwrap_or("").trim_start_matches('\'');
         let value = if filename.is_empty() {
@@ -266,10 +337,6 @@ async fn send_file(
         };
         h.insert_header("content-disposition", value)?;
     }
-    for &(k, v) in response_headers {
-        h.insert_header(k, v)?;
-    }
-    crate::proxy::advertise(s, &mut h)?;
     let empty = count == 0 || s.req_header().method == "HEAD";
     s.write_response_header(Box::new(h), empty).await?;
     if !empty {

@@ -11,6 +11,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
 from threading import Barrier
 
 from h2.connection import H2Connection
@@ -133,9 +134,43 @@ for interval, expected, body, content_range in [
         content_range,
     ), interval
     c.close()
-c, r = get(sample, {"If-None-Match": etag})
-assert (r.status, r.read(), r.getheader("ETag")) == (304, b"", etag)
+for validator in [etag, f'"old,tag", W/{etag}', "*"]:
+    c, r = get(sample, {"If-None-Match": validator, "Range": "bytes=2-5"})
+    assert (r.status, r.read(), r.getheader("ETag")) == (304, b"", etag)
+    assert r.getheader("Cache-Control") == "private, max-age=60"
+    assert r.getheader("Vary") == "Accept-Encoding"
+    assert r.getheader("Content-Range") is None
+    c.close()
+
+for validator, status, body in [
+    (etag, 206, b"cdef"),
+    ("W/" + etag, 200, b"abcdefghij"),
+    ('"old"', 200, b"abcdefghij"),
+    ("Wed, 21 Oct 2015 07:28:00 GMT", 200, b"abcdefghij"),
+]:
+    c, r = get(sample, {"Range": "bytes=2-5", "If-Range": validator})
+    assert (r.status, r.read()) == (status, body)
+    c.close()
+
+# Replace a same-size file, preserving its mtime. A stale resume must
+# never combine the old prefix with the new suffix.
+file = Path("/run/fixture/resume.txt")
+file.write_bytes(b"first")
+url = signed_file(file.name)
+c, r = get(url)
+old = r.getheader("ETag")
+assert old and r.read() == b"first"
 c.close()
+replacement = file.with_suffix(".new")
+replacement.write_bytes(b"other")
+os.utime(replacement, ns=(file.stat().st_atime_ns, file.stat().st_mtime_ns))
+replacement.replace(file)
+for interval in ("2-", "99-"):
+    c, r = get(url, {"Range": f"bytes={interval}", "If-Range": old})
+    assert r.status == 200 and r.read() == b"other"
+    assert r.getheader("ETag") != old and r.getheader("Content-Range") is None
+    c.close()
+
 with closing(
     http.client.HTTPSConnection("app.test", 9443, context=ctx, timeout=5)
 ) as c:
