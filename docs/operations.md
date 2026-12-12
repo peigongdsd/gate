@@ -2,6 +2,13 @@
 
 Start with the [complete NixOS example](../README.md#quick-start). The snippets below extend an existing HTTPS host.
 
+## Access logs
+
+Gate logs the configured listener, host, route and HTTP status for each request.
+On busy sites, set `services.gate.accessLog = false;` to compile out these
+records. This leaves service diagnostics, warnings and errors available.
+Use `RUST_LOG` for runtime filtering when access logging is compiled in.
+
 ## Rewrites, redirects and query strings
 
 Gate matches the normalized path. It keeps the request query separate and
@@ -83,6 +90,16 @@ provided by Pingora, but the pinned HTTP/1.1 upstream implementation discards
 chunked trailers. Applications that depend on trailers should account for
 this limitation. Use HTTP/1.1 for WebSocket upgrades.
 
+Gate sends QUIC keepalives during quiet periods. The connection closes after
+30 seconds with no active requests. A quiet long poll can continue past that
+interval, subject to the upstream timeout and the peer's own limits. Gate
+allows 30 seconds for request headers and applies 60-second timeouts to
+downstream body reads, response writes and request draining.
+
+Repeated stream resets can accumulate bookkeeping in the HTTP/3 libraries.
+After 64 resets, Gate sends GOAWAY so the client can reconnect. Active requests
+have up to 60 seconds to drain. Successful requests do not consume this budget.
+
 ## Tailscale listeners and certificates
 
 The [Tailscale example](../README.md#public-and-tailscale-sites-on-one-port) shares one port across
@@ -122,6 +139,10 @@ issue. Each must be a full `.ts.net` hostname without aliases.
 }
 ```
 
+Concurrent logins share discovery for each provider. A failed discovery is
+cached for three seconds before Gate tries again. The ten-second discovery
+deadline includes time spent waiting for another login to refresh the keys.
+
 Register the exact callback `https://app.example.net/_gate/oidc/callback`. Native login uses authorization code with S256 PKCE, state, nonce, ID tokens verified with the configured signing algorithm and opaque host-only cookies. Gate keeps sessions in `/var/lib/gate/sessions.redb` across process restarts. The first switch from a SQLite-based generation starts a fresh session store, so each protected host signs in through the existing provider again. Previous generations still use their original SQLite file on rollback. Gate forwards the verified issuer and subject as `X-Gate-Issuer` and `X-Gate-Subject` when enabled. Protect backend listeners from direct untrusted access. An API route can set `unauthenticated = "status401"`. Logout uses a confirmation form and same-origin POST.
 
 To share one registered callback between applications, point the provider at an existing HTTPS virtual host and give it a unique callback path.
@@ -145,6 +166,12 @@ To retain an existing OAuth2 Proxy deployment, define a policy with `forwardAuth
 ## Routing and qualification
 
 Gate opens each configured file root on first use and keeps the directory handle until restart. Changes to files inside it are visible immediately. Restart Gate if you replace the root directory, change its symlink target or mount a different filesystem over it. Gate serves a single byte range on GET and sends the full representation for a multi-range request. HEAD returns the headers for the full file.
+
+For resumable downloads, send the original strong ETag in `If-Range`. A stale
+or weak tag, a date or multiple validators cause Gate to ignore the range and
+send the complete file. A matching `If-None-Match` takes precedence and returns
+304 with the file's cache policy. The generated ETag format changes in this
+release, so cached files may need one full fetch after an upgrade.
 
 Literal exact routes take precedence, followed by the ordered `virtualHosts.<host>.patterns` regex list and then the longest segment-prefix. Regex routes support capture expansion in rewrites, redirects and file paths. Input identity headers and Gate cookies are stripped before application forwarding.
 

@@ -128,6 +128,10 @@ TCP accepts HTTP/1.1 and negotiates HTTP/2 over TLS. An optional UDP endpoint ac
 
 [The QUIC transport](src/quic/transport.rs) delegates control streams to h3-quinn. It accepts bidirectional streams directly to capture Quinn's `SendStream::stopped()` before h3 owns the stream. The observer stays paired with that request even when headers arrive out of order. It interrupts a pending proxy operation when the client cancels a response, including while the upstream is silent. The endpoint owns the connection tasks and each connection owns its stream tasks. Dropping an unfinished send stream explicitly resets it to prevent a partial response from receiving a clean FIN.
 
+The pinned h3 library can retain an ID when a request resolver is dropped before it creates its completion guard. Quinn can retain a stop notification when the server resets an incomplete response. Both sets belong to the connection. Gate counts resets once in the transport, then retires that connection after 64 resets. The GOAWAY limit is the first unprocessed request ID. Gate waits for its own stream tasks with a 60-second deadline because the library count can include stale entries. Revisit this budget when updating either library.
+
+QUIC keepalives preserve quiet active requests. Gate separately expires connections when the stream task set stays empty for 30 seconds. Header resolution, body reads, response writes and request draining have deadlines so keepalives cannot keep stalled I/O alive indefinitely.
+
 TCP certificate selection, request authority and plaintext redirects use the receiving listener's hostname index. A TLS handshake records the name the client used, its canonical public port and the listener's HTTP/3 advertisement. An alias can therefore belong to different hosts on disjoint listeners. Gate checks the request authority and port, then normalizes the path before matching. Shared OIDC callbacks and reserved Gate endpoints are handled before application routing.
 
 A route has one action. It can proxy to a named pool, serve a confined file, redirect, or send a local status. Routes inherit host access policy and can explicitly override it. Unknown hosts and unmatched paths are rejected. Headers from clients cannot supply a verified user identity or client IP.
@@ -146,7 +150,7 @@ The daemon opens one redb handle. Login and logout transitions commit durably be
 
 Gate reads the pending timestamp before opening its database snapshot. A flush takes a copy of the pending timestamps and leaves them visible to readers through commit. It updates only existing records and keeps the latest time, so logout wins and activity never moves backward. After a successful commit, Gate removes only timestamps that still match the copy. Newer activity and failed batches remain available for the next flush. Expiry checks during a prune use the time of the batch snapshot.
 
-Provider discovery and signing-key retrieval share a five-minute cache per configured provider. Concurrent logins for that provider share a refresh. Other providers can discover or use their own metadata while that refresh is in flight.
+Provider discovery and signing-key retrieval share a five-minute cache per configured provider. Concurrent logins for that provider share a refresh. A ten-second deadline covers the lock wait, discovery and key retrieval together. Gate shares failures for three seconds to avoid serial retries during an outage. Other providers can discover or use their own metadata while that refresh is in flight.
 
 A deployment can instead retain an existing OAuth2 Proxy and its cookies through a forward-auth policy. The check endpoint is a trusted backend. An unsuccessful check cannot authorize an upstream request. Backend listeners accepting identity headers must be reachable only through the proxy or a separately trusted path.
 
