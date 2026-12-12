@@ -75,6 +75,6 @@ pkgs.testers.runNixOSTest {
     csrf = match.group(1)
     edge.succeed(c + " -X POST -H 'Origin: " + base + "' -d csrf=" + csrf + " " + base + "/_gate/oidc/logout")
     assert status("/api") == "401"
-    edge.succeed("PATH=${pkgs.curl}/bin:$PATH ${pkgs.python3}/bin/python ${./traffic.py}")
+    edge.succeed("PATH=${pkgs.curl}/bin:$PATH ${pkgs.python3.withPackages (p: [ p.h2 ])}/bin/python ${./traffic.py}")
   '';
 }

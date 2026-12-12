@@ -10,13 +10,14 @@ use crate::{
 use anyhow::Result;
 use async_trait::async_trait;
 use pingora::{
+    apps::HttpServerOptions,
     connectors::ConnectorOptions,
     listeners::{tls::TlsSettings, TcpSocketOptions},
     proxy::{HttpProxy, ProxyServiceBuilder},
     server::{configuration::ServerConf, ListenFds, ShutdownWatch},
     services::{listening, Service},
 };
-use std::{os::unix::fs::PermissionsExt, sync::Arc};
+use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 
 type Proxy = listening::Service<HttpProxy<proxy::Gateway>>;
@@ -51,7 +52,12 @@ impl Plan {
                 .name(format!("{} HTTP/3 bridge", self.listener.name))
                 .build()
         } else {
-            service.name(self.listener.name).build()
+            let mut server = HttpServerOptions::default();
+            server.h2_idle_timeout = Some(Duration::from_secs(self.listener.http2_idle_seconds));
+            service
+                .name(self.listener.name)
+                .server_options(server)
+                .build()
         }
     }
 

@@ -413,6 +413,8 @@ in
         "https"
       ]) "Accept plain HTTP or serve HTTPS with certificates supplied by the virtual hosts.";
       openFirewall = flag "Open TCP and, for HTTP/3, UDP in the NixOS firewall. Scoped listeners open ports only on their interfaces.";
+      http2IdleTimeoutSeconds = opt types.ints.positive 60
+        "Seconds to keep a downstream HTTP/2 connection open with no active request streams. Each accepted stream starts a fresh idle interval after all streams finish.";
       http3 = flag "Accept HTTP/3 over QUIC and advertise it to clients of this HTTPS listener.";
       redirectPlainHTTP = flag "Redirect plain HTTP requests arriving on this HTTPS port to the canonical origin with status 307.";
       compressionLevel =

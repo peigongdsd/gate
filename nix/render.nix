@@ -65,6 +65,7 @@ let
       name = quote name;
       names = listenerNames name;
       https = boolToString (l.protocol == "https");
+      http2_idle_seconds = toString l.http2IdleTimeoutSeconds;
       http3 = boolToString l.http3;
       compression = toString l.compressionLevel;
       redirect_plain = boolToString l.redirectPlainHTTP;

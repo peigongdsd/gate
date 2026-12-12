@@ -63,6 +63,7 @@
       port = 9443;
       protocol = "https";
       http3 = true;
+      http2IdleTimeoutSeconds = 2;
       redirectPlainHTTP = true;
     };
     listeners.tcp = {

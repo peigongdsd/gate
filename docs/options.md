@@ -158,6 +158,19 @@ integer between 0 and 9 (both inclusive)
 0
 ```
 
+## services\.gate\.listeners\.\<name>\.http2IdleTimeoutSeconds
+
+Seconds to keep a downstream HTTP/2 connection open with no active request streams\. Each accepted stream starts a fresh idle interval after all streams finish\.
+
+*Type:*
+positive integer, meaning >0
+
+*Default:*
+
+```nix
+60
+```
+
 ## services\.gate\.listeners\.\<name>\.http3
 
 Accept HTTP/3 over QUIC and advertise it to clients of this HTTPS listener\.

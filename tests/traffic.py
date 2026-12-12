@@ -13,6 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
 
+from h2.connection import H2Connection
+from h2.events import DataReceived, StreamEnded
+
 ctx = ssl.create_default_context(cafile="/run/fixture/ca.pem")
 
 
@@ -181,6 +184,43 @@ assert (
     and "renewed=yes" in r.getheader("Set-Cookie")
 )
 c.close()
+def check_http2_idle_timeout():
+    tls = ssl.create_default_context(cafile="/run/fixture/ca.pem")
+    tls.set_alpn_protocols(["h2"])
+    with socket.create_connection(("app.test", 9443), timeout=8) as tcp:
+        with tls.wrap_socket(tcp, server_hostname="app.test") as sock:
+            assert sock.selected_alpn_protocol() == "h2"
+            h2 = H2Connection()
+            h2.initiate_connection()
+            def request(stream, path):
+                h2.send_headers(stream, [
+                    (":method", "GET"), (":scheme", "https"),
+                    (":authority", "app.test:9443"), (":path", path),
+                ], end_stream=True)
+
+            # /inspect completes while /events stays silent for three seconds.
+            request(1, "/events")
+            request(3, "/inspect")
+            sock.sendall(h2.data_to_send())
+            ended = set()
+            body = bytearray()
+            while chunk := sock.recv(65536):
+                for event in h2.receive_data(chunk):
+                    if isinstance(event, DataReceived) and event.stream_id == 1:
+                        body.extend(event.data)
+                    if isinstance(event, StreamEnded):
+                        ended.add(event.stream_id)
+                        if ended == {1, 3}:
+                            # Reuse the socket after the quiet stream completes.
+                            request(5, "/inspect")
+                if outgoing := h2.data_to_send():
+                    sock.sendall(outgoing)
+            # recv observes closure on the original socket. A missing idle
+            # timeout would leave it open and fail the test with socket.timeout.
+            assert ended == {1, 3, 5} and b"data: last" in body, (ended, body)
+
+
+check_http2_idle_timeout()
 t = time.monotonic()
 c, r = get("/events")
 assert r.readline() == b"data: first\n" and time.monotonic() - t < 2
