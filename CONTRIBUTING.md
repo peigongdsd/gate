@@ -25,7 +25,7 @@ For a quicker iteration, build a single check, for example
 | Check | What it exercises |
 | --- | --- |
 | `gate` | Release build, generated selector comparisons against an independent matcher, pruning equivalence, compiler limits and build-failure messages, session persistence and upstream selection |
-| `render` | Nix option descriptions, invalid declarations, transport presets, provider overrides, scoped firewall rules, fixed redirect origins, systemd restrictions, credential delivery, generated Rust values and typed references |
+| `render` | Nix option descriptions, invalid declarations, named transports and shortcuts, multiple Nebula networks, listener collisions, provider overrides, scoped firewall rules, fixed redirect origins, systemd restrictions, credential delivery, generated Rust values and typed references |
 | `build-failure` | A host with an unsupported pattern fails the configured build with an explanation |
 | `service` | Shared workers, listener isolation, shutdown and bind failure recovery, table handoffs and captures, non-ASCII locations, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
 | `login` | Private directory permissions, browser login, concurrent OIDC callbacks, refresh-token rotation across restart, group changes, issuer outages, WebSocket reconnects, logout during renewal, policy enforcement, TLS resumption, concurrent aliases, file ranges, caching and streaming. Checks query preservation and upload limits over HTTP/1.1, HTTP/2 and HTTP/3, plus multiplexed HTTP/3 cancellation, backpressure, truncation, trailers, shutdown and UDP bind failure |

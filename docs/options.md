@@ -147,7 +147,7 @@ attribute set of (submodule)
 
 ## services\.gate\.listeners\.\<name>\.addresses
 
-IPv4 or IPv6 addresses without brackets\. Required for ip, optional for nebula (defaults to 0\.0\.0\.0)\. Omit for all other transports\.
+IPv4 or IPv6 addresses without brackets\. Required for ip\. Other transports supply their own addresses\.
 
 *Type:*
 list of string
@@ -210,19 +210,6 @@ list of string
 [ ]
 ```
 
-## services\.gate\.listeners\.\<name>\.nebula\.network
-
-Name of the enabled services\.nebula\.networks entry\. Required only for the nebula transport\.
-
-*Type:*
-null or string
-
-*Default:*
-
-```nix
-null
-```
-
 ## services\.gate\.listeners\.\<name>\.openFirewall
 
 Open TCP and, for HTTP/3, UDP in the NixOS firewall\. Scoped listeners open ports only on their interfaces\.
@@ -278,7 +265,7 @@ false
 
 ## services\.gate\.listeners\.\<name>\.transport
 
-Use ip, tailscale, nebula, yggdrasil or a named services\.gate\.transports binding\. Presets require an enabled provider with a fixed kernel device\.
+Use ip, tailscale, yggdrasil or the name of a services\.gate\.transports entry\. For Nebula, define a named transport with type nebula and select its network there\.
 
 *Type:*
 string
@@ -491,7 +478,7 @@ list of string
 
 ## services\.gate\.transports
 
-Reusable bindings to existing network devices\. The names ip, tailscale, nebula and yggdrasil are reserved\.
+Reusable network bindings for listeners\. The names ip, tailscale, nebula and yggdrasil are reserved\.
 
 *Type:*
 attribute set of (submodule)
@@ -504,7 +491,7 @@ attribute set of (submodule)
 
 ## services\.gate\.transports\.\<name>\.addresses
 
-Nonempty list of IPv4 or IPv6 addresses to bind on each device, without brackets\.
+IPv4 or IPv6 addresses to bind on each interface, without brackets\. Required for device, optional for nebula (defaults to 0\.0\.0\.0)\. Omit for tailscale (dual stack) and yggdrasil (IPv6)\.
 
 *Type:*
 list of string
@@ -517,7 +504,7 @@ list of string
 
 ## services\.gate\.transports\.\<name>\.interfaces
 
-Distinct Linux interfaces for this transport\. Gate waits for existing devices and never creates them\.
+Distinct Linux interfaces to bind\. Required for type device\. Other types derive their interface from NixOS\.
 
 *Type:*
 list of string
@@ -526,6 +513,19 @@ list of string
 
 ```nix
 [ ]
+```
+
+## services\.gate\.transports\.\<name>\.network
+
+Name of an enabled services\.nebula\.networks entry with a fixed TUN device\. Required only for type nebula\.
+
+*Type:*
+null or string
+
+*Default:*
+
+```nix
+null
 ```
 
 ## services\.gate\.transports\.\<name>\.requiredForReadiness
@@ -539,6 +539,19 @@ boolean
 
 ```nix
 false
+```
+
+## services\.gate\.transports\.\<name>\.type
+
+Bind to explicit devices or use the kernel interface of an enabled NixOS network service\. Gate leaves network management to that service\.
+
+*Type:*
+one of “device”, “tailscale”, “nebula”, “yggdrasil”
+
+*Default:*
+
+```nix
+"device"
 ```
 
 ## services\.gate\.upstreams

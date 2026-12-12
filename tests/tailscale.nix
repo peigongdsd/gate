@@ -61,7 +61,9 @@ pkgs.testers.runNixOSTest (
       environment.systemPackages = [ config.system.build.gate pkgs.iproute2 pkgs.openssl ];
       services.gate = {
         enable = true;
+        transports.home.type = "tailscale";
         transports.office = {
+          type = "device";
           interfaces = [ "office0" ];
           addresses = [ "0.0.0.0" ];
         };
@@ -88,7 +90,7 @@ pkgs.testers.runNixOSTest (
             http3 = true;
           };
           tailnet = {
-            transport = "tailscale";
+            transport = "home";
             port = 443;
             protocol = "https";
             http3 = true;

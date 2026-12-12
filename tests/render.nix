@@ -110,6 +110,10 @@ let
   };
   tailConfig = (evaluate tailnet).config;
   change = lib.recursiveUpdate tailnet;
+  namedTail = change {
+    services.gate.transports.home.type = "tailscale";
+    services.gate.listeners.private.transport = "home";
+  };
   # No certificates or services are provisioned by device-only transports.
   binding = {
     interfaces = [ "office0" ];
@@ -131,27 +135,64 @@ let
   };
   namedConfig = (evaluate office).config;
   directConfig = (evaluate direct).config;
-  nebula = lib.recursiveUpdate (scoped "nebula") {
-    services.gate.listeners.edge.nebula.network = "lab";
+  lab = { type = "nebula"; network = "lab"; };
+  nebula = lib.recursiveUpdate (scoped "research") {
+    services.gate.transports.research = lab;
     services.nebula.networks.lab.enable = true;
   };
   withNet = extra: lib.recursiveUpdate nebula { services.nebula.networks.lab = extra; };
   override = withNet { tun.disable = true; settings.tun = { disabled = false; dev = "mesh0"; }; };
+  # Two names for the same network on different ports, and a second network on 8443.
+  networks = lib.recursiveUpdate nebula {
+    services.nebula.networks.office.enable = true;
+    services.gate = {
+      transports.alias = lab;
+      transports.work = { type = "nebula"; network = "office"; };
+      listeners.reports = {
+        transport = "alias";
+        protocol = "https";
+        port = 9443;
+        openFirewall = true;
+      };
+      listeners.work = {
+        transport = "work";
+        protocol = "https";
+        port = 8443;
+        openFirewall = true;
+      };
+      virtualHosts."render.test".listeners = [ "reports" "work" ];
+    };
+  };
+  networksConfig = (evaluate networks).config;
+  networkRules = networksConfig.networking.firewall.interfaces;
   ygg = lib.recursiveUpdate (scoped "yggdrasil") {
     services.yggdrasil = { enable = true; settings.IfName = "ygg0"; };
   };
+  namedYgg = lib.recursiveUpdate ygg {
+    services.gate.transports.mesh.type = "yggdrasil";
+    services.gate.listeners.edge.transport = "mesh";
+  };
   # Check the actual diagnostic, so an unrelated evaluation exception cannot pass.
-  rejects = extra: option:
+  rejectsAt = path: extra: option:
     let rules = (evaluate extra).config.assertions;
     in lib.assertMsg (builtins.any (r:
-      !r.assertion && lib.hasPrefix "services.gate.listeners.edge " r.message && lib.hasInfix option r.message
+      !r.assertion && lib.hasPrefix "services.gate.${path} " r.message && lib.hasInfix option r.message
     ) rules) "Missing Gate assertion for ${option}";
+  rejects = rejectsAt "listeners.edge";
+  rejectsResearch = rejectsAt "transports.research";
   invalid = [
     (scoped "no-such-transport")
-    (lib.recursiveUpdate (scoped "nebula") { services.gate.listeners.edge.nebula.network = "missing"; })
+    (lib.recursiveUpdate nebula { services.gate.transports.research.network = "missing"; })
+    (lib.recursiveUpdate nebula { services.gate.transports.research.network = ""; })
+    (lib.recursiveUpdate nebula { services.gate.transports.research.interfaces = [ "wg0" ]; })
+    (lib.recursiveUpdate nebula { services.gate.listeners.edge.addresses = lib.mkForce [ "::" ]; })
+    (lib.recursiveUpdate nebula { services.gate.transports.research.addresses = [ "invalid" ]; })
+    (lib.recursiveUpdate namedTail { services.gate.transports.home.addresses = [ "::" ]; })
+    (lib.recursiveUpdate namedYgg { services.gate.transports.mesh.interfaces = [ "other" ]; })
+    (lib.recursiveUpdate office { services.gate.transports.office.type = "unknown"; })
+    (lib.recursiveUpdate office { services.gate.transports.office.network = "lab"; })
     (lib.recursiveUpdate office { services.gate.transports.office.addresses = [ "00000::1" ]; })
     (lib.recursiveUpdate office { services.gate.transports.office.addresses = [ "::ffff:c000:201" "::ffff:192.0.2.1" ]; })
-    (scoped "nebula")
     (withNet { enable = false; })
     (withNet { tun.disable = true; })
     (withNet { settings.tun.disabled = true; })
@@ -292,6 +333,8 @@ assert valid (change {
   services.gate.virtualHosts.${node}.tls = { tailscale = false; files = host.tls.files; };
 });
 assert valid tailnet;
+assert (evaluate namedTail).config.system.build.gateSource == tailConfig.system.build.gateSource;
+assert (evaluate namedYgg).config.system.build.gateSource == (evaluate ygg).config.system.build.gateSource;
 assert namedConfig.system.build.gateSource == directConfig.system.build.gateSource;
 assert namedConfig.networking.firewall.interfaces.office0.allowedTCPPorts == [ 8443 ];
 assert namedConfig.networking.firewall.interfaces.office0.allowedUDPPorts == [ 8443 ];
@@ -303,10 +346,19 @@ assert rejects (scoped "yggdrasil") "services.yggdrasil.enable";
 assert rejects (lib.recursiveUpdate (scoped "yggdrasil") {
   services.yggdrasil.enable = true;
 }) "services.yggdrasil.settings.IfName";
-assert rejects (scoped "nebula") "nebula.network";
-assert rejects (withNet { settings.tun.disabled = true; }) "services.nebula.networks.lab.settings.tun.disabled";
-assert rejects (withNet { tun.device = ""; }) "services.nebula.networks.lab.tun.device";
-assert valid (lib.recursiveUpdate nebula { services.gate.listeners.edge.addresses = lib.mkForce binding.addresses; });
+assert rejects (scoped "nebula") "named services.gate.transports";
+assert rejectsResearch (lib.recursiveUpdate nebula {
+  services.gate.transports.research.network = null;
+}) "network must name";
+assert rejectsResearch (withNet { settings.tun.disabled = true; }) "services.nebula.networks.lab.settings.tun.disabled";
+assert rejectsResearch (withNet { tun.device = ""; }) "services.nebula.networks.lab.tun.device";
+assert networkRules."nebula.lab".allowedTCPPorts == [ 8443 9443 ];
+assert networkRules."nebula.lab".allowedUDPPorts == [ 8443 ];
+assert networkRules."nebula.office".allowedTCPPorts == [ 8443 ];
+assert networkRules."nebula.office".allowedUDPPorts == [ ];
+assert rejectsAt "listeners" (lib.recursiveUpdate networks {
+  services.gate.listeners.reports.port = 8443;
+}) "overlap";
 assert tailConfig.services.tailscale.permitCertUid == "gate";
 assert tailConfig.networking.firewall.interfaces.ts-alt.allowedTCPPorts == [ 8443 ];
 assert tailConfig.networking.firewall.interfaces.ts-alt.allowedUDPPorts == [ 8443 ];
@@ -345,6 +397,10 @@ pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
   })).config.system.build.gateSource}
   grep -F '"nebula.lab"' ${(evaluate nebula).config.system.build.gateSource}
   grep -F '"0.0.0.0:8443"' ${(evaluate nebula).config.system.build.gateSource}
+  grep -F '"nebula.office"' ${networksConfig.system.build.gateSource}
+  grep -F '"[::]:8443"' ${(evaluate (lib.recursiveUpdate nebula {
+    services.gate.transports.research.addresses = [ "::" ];
+  })).config.system.build.gateSource}
   grep -F '"mesh0"' ${(evaluate override).config.system.build.gateSource}
   grep -F '"ygg0"' ${(evaluate ygg).config.system.build.gateSource}
   grep -F '"[::]:8443"' ${(evaluate ygg).config.system.build.gateSource}

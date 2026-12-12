@@ -235,54 +235,54 @@ user sign-in. See
 [Tailscale listeners and certificates](docs/operations.md#tailscale-listeners-and-certificates)
 for firewall details and certificate renewal.
 
-## Other device-bound listeners
+## Named transports
 
-Use `interfaces` on a single IP listener, or give a binding a name when
-several listeners share it. For example, these two ports follow the same
-office network. The other two listeners take their device names from the
-corresponding NixOS services. This fragment assumes the providers are already
-configured and the virtual hosts and certificates are declared separately.
+A transport selects a network. A listener adds a port and protocol, and
+each virtual host selects the listeners that serve it.
+
+For example, suppose NixOS already runs two Nebula networks, `lab` and
+`office`. Both can serve HTTPS on port 443 because each has its own
+interface. A second service on the lab network can reuse the same transport
+on port 8443.
 
 ```nix
 services.gate = {
-  transports.office = {
-    interfaces = [ "office0" ];
-    addresses = [ "0.0.0.0" "::" ];
+  transports = {
+    research = { type = "nebula"; network = "lab"; };
+    work = { type = "nebula"; network = "office"; };
   };
 
   listeners = {
-    office = {
-      transport = "office";
+    dashboard = {
+      transport = "research";
       protocol = "https";
       port = 443;
       openFirewall = true;
     };
     reports = {
-      transport = "office";
+      transport = "research";
       protocol = "https";
       port = 8443;
+      openFirewall = true;
     };
-    lab = {
-      transport = "nebula";
-      nebula.network = "lab";
+    intranet = {
+      transport = "work";
       protocol = "https";
       port = 443;
-    };
-    mesh = {
-      transport = "yggdrasil";
-      protocol = "https";
-      port = 443;
+      openFirewall = true;
     };
   };
 };
 ```
 
-Gate only manages the sockets. If a device is missing, other listeners can
-start and Gate retries that device in the background. Set
-`requiredForReadiness = true` on a named transport, a direct device listener
-or a preset to make systemd wait for all its sockets. See
-[device bindings](docs/operations.md#device-bindings) for provider options
-and how to check which listeners are active.
+A virtual host with `listeners = [ "dashboard" "intranet" ];` serves both
+networks. Set `listeners = [ "reports" ];` on a host that should use only
+the lab's port 8443.
+
+You can also name a Tailscale, Yggdrasil or custom device binding. Gate
+waits for missing interfaces in the background and reopens sockets when
+a device returns. See [device bindings](docs/operations.md#device-bindings)
+for the available types, startup behavior and migration from Gate 0.3.0.
 
 ## How it works
 

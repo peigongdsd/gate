@@ -381,16 +381,18 @@ in
       ]) "raw" "Read a raw secret or extract the secure link secret from an nginx set directive.";
     } "Named secrets for expiring download links. Select a key with the route's signedLink option.";
     transports = collection {
-      interfaces = list "Distinct Linux interfaces for this transport. Gate waits for existing devices and never creates them.";
-      addresses = list "Nonempty list of IPv4 or IPv6 addresses to bind on each device, without brackets.";
+      type = opt (types.enum [ "device" "tailscale" "nebula" "yggdrasil" ]) "device"
+        "Bind to explicit devices or use the kernel interface of an enabled NixOS network service. Gate leaves network management to that service.";
+      network = optionalText "Name of an enabled services.nebula.networks entry with a fixed TUN device. Required only for type nebula.";
+      interfaces = list "Distinct Linux interfaces to bind. Required for type device. Other types derive their interface from NixOS.";
+      addresses = list "IPv4 or IPv6 addresses to bind on each interface, without brackets. Required for device, optional for nebula (defaults to 0.0.0.0). Omit for tailscale (dual stack) and yggdrasil (IPv6).";
       requiredForReadiness = flag "Wait for every device and socket of listeners using this transport before notifying systemd. By default missing devices retry in the background.";
-    } "Reusable bindings to existing network devices. The names ip, tailscale, nebula and yggdrasil are reserved.";
+    } "Reusable network bindings for listeners. The names ip, tailscale, nebula and yggdrasil are reserved.";
     listeners = collection {
       transport = opt types.str "ip"
-        "Use ip, tailscale, nebula, yggdrasil or a named services.gate.transports binding. Presets require an enabled provider with a fixed kernel device.";
-      nebula.network = optionalText "Name of the enabled services.nebula.networks entry. Required only for the nebula transport.";
+        "Use ip, tailscale, yggdrasil or the name of a services.gate.transports entry. For Nebula, define a named transport with type nebula and select its network there.";
       interfaces = list "Limit IP sockets to these Linux interfaces. An empty list accepts all interfaces. Omit for other transports.";
-      addresses = list "IPv4 or IPv6 addresses without brackets. Required for ip, optional for nebula (defaults to 0.0.0.0). Omit for all other transports.";
+      addresses = list "IPv4 or IPv6 addresses without brackets. Required for ip. Other transports supply their own addresses.";
       requiredForReadiness = flag "Wait for all interfaces on a device-bound IP listener or preset before notifying systemd. By default retry in the background. For named transports set this on the transport instead. Unscoped IP listeners are always required.";
       port = req types.port "TCP port to listen on. HTTP/3 also uses this port over UDP.";
       protocol = req (types.enum [

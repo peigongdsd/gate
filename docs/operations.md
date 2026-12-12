@@ -42,28 +42,58 @@ captures apply only to the path. An invalid expanded path returns HTTP 400.
 
 ## Device bindings
 
-Gate opens sockets on devices that already exist or appear later. Configure
-the network service separately. Port, protocol, HTTP/3 and `openFirewall`
-belong to the listener. A named transport supplies the complete binding for
-every listener that uses it.
+Gate binds sockets to existing Linux interfaces. Configure the network
+services separately. Use `services.gate.transports` to give a binding a name
+and reference it from one or more listeners. Each listener still controls
+its own port, protocol, HTTP/3 and `openFirewall`.
 
-| Listener transport | NixOS configuration | Addresses |
+```nix
+services.gate.transports = {
+  home.type = "tailscale";
+  mesh.type = "yggdrasil";
+  research = {
+    type = "nebula";
+    network = "lab";
+    addresses = [ "0.0.0.0" "::" ];
+  };
+  private = {
+    type = "device";
+    interfaces = [ "wg0" ];
+    addresses = [ "0.0.0.0" ];
+    requiredForReadiness = true;
+  };
+};
+```
+
+| Transport type | Interface source | Addresses |
 | --- | --- | --- |
-| `ip` (default) | Set `interfaces` to one or more device names, or leave it empty for all interfaces. | Explicit `addresses` required. |
-| Custom name | Set `services.gate.transports.<name>.interfaces` and `.addresses`. Both lists must be nonempty. | Inherited from the transport. |
-| `tailscale` | Enable `services.tailscale` with a kernel `interfaceName`. Userspace mode and `--tun` overrides are rejected. | Both IPv4 and IPv6. |
-| `nebula` | Set `nebula.network` to an enabled network under `services.nebula.networks`. Its TUN must be enabled. | IPv4 by default. Set listener `addresses` explicitly for IPv6. |
-| `yggdrasil` | Enable `services.yggdrasil` and set `services.yggdrasil.settings.IfName` to a fixed device name, such as `"ygg0"`. Missing, empty, null, `auto` and `none` are rejected. | IPv6 only. |
+| `device` (default) | Set `interfaces` to one or more distinct Linux device names. | Set `addresses` to one or more IPv4 or IPv6 addresses. |
+| `tailscale` | Enable `services.tailscale` with a kernel `interfaceName`. Gate rejects userspace mode and `--tun` overrides. | IPv4 and IPv6. |
+| `nebula` | Set `network` to an enabled entry in `services.nebula.networks` with an enabled TUN. | Defaults to `[ "0.0.0.0" ]`. Set `addresses` on the transport to include IPv6. |
+| `yggdrasil` | Enable `services.yggdrasil` with a fixed `settings.IfName`, such as `"ygg0"`. Gate rejects missing, empty, null, `auto` and `none` values. | IPv6 only. |
 
-For Nebula, NixOS normally names the device for network `lab` `nebula.lab`.
-Gate uses the effective settings. Values of `settings.tun.dev` and
-`settings.tun.disabled` take precedence over `tun.device` and `tun.disable`.
+For direct IP listeners, leave `transport` at its default of `"ip"` and set
+`addresses` on the listener. Its optional `interfaces` list restricts the
+binding to specific devices. An empty list accepts all interfaces.
+The shortcuts `transport = "tailscale";` and `transport = "yggdrasil";`
+use the same bindings as their named equivalents. Gate reserves the names
+`ip`, `tailscale`, `yggdrasil` and `nebula`.
 
-Make overlapping binds on the same port disjoint by device. An unrestricted
+**Upgrading Nebula listeners from 0.3.0.** Move the old
+`listeners.<name>.nebula.network` value to `transports.<name>.network`.
+Move any explicit addresses and readiness setting with it. For example,
+a listener using the `lab` network can use the `research` transport above
+with `transport = "research";`. NixOS normally names the interface
+`nebula.lab`. Gate honors `settings.tun.dev` and `settings.tun.disabled`
+over `tun.device` and `tun.disable`.
+
+Multiple transports may refer to the same device. Gate checks the resulting
+listeners for overlapping sockets during Nix evaluation. An unrestricted
 wildcard already covers every device in that address family. With
 `openFirewall = true`, a scoped listener opens TCP and any HTTP/3 UDP port
-only on its devices. A local process can still reach a locally assigned
-address. Use application authentication where you need an identity.
+only on its devices in the NixOS firewall. Nebula's own firewall still applies.
+A local process can still reach a locally assigned address. Use application
+authentication where you need an identity.
 
 Unscoped listeners must bind at startup. For device-bound listeners the default
 is `requiredForReadiness = false`. Gate attempts each binding once before

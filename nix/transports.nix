@@ -64,48 +64,19 @@ let
       }
     else
       binding // { inherit normalized; };
-  profiles = lib.mapAttrs (
-    name: binding:
-    if builtins.elem name reserved || name == "" then
-      { error = "name is empty or reserved by Gate"; }
-    else if binding.interfaces == [ ] then
-      { error = "interfaces must name at least one existing Linux device"; }
-    else
-      validate binding
-  ) cfg.transports;
+  device =
+    name: addresses:
+    validate {
+      interfaces = [ name ];
+      inherit addresses;
+    };
 
+  # The shortcuts and their named equivalents share the same resolved bindings.
   ts = config.services.tailscale;
   ygg = config.services.yggdrasil;
-  resolve =
-    _: l:
-    let
-      inherit (l) transport;
-      preset =
-        dev: addresses:
-        validate (
-          l
-          // {
-            interfaces = [ dev ];
-            inherit addresses;
-          }
-        );
-      yggName = ygg.settings.IfName or null;
-      network = l.nebula.network;
-      net = config.services.nebula.networks.${network} or null;
-      path = "services.nebula.networks.${network}";
-      tun = net.settings.tun or { };
-      nebulaName = tun.dev or net.tun.device;
-      custom = profiles.${transport} or null;
-    in
-    if transport != "nebula" && network != null then
-      { error = "nebula.network is only valid with the nebula transport"; }
-    else if transport == "ip" then
-      validate l
-    else if l.interfaces != [ ] || (transport != "nebula" && l.addresses != [ ]) then
-      {
-        error = "transport ${transport} supplies its own binding. Omit interfaces and addresses (only nebula allows addresses)";
-      }
-    else if transport == "tailscale" then
+  yggName = ygg.settings.IfName or null;
+  presets = {
+    tailscale =
       if !ts.enable then
         { error = "transport tailscale requires services.tailscale.enable"; }
       else if
@@ -119,11 +90,12 @@ let
           error = "transport tailscale requires a single kernel services.tailscale.interfaceName and no --tun override in services.tailscale.extraDaemonFlags";
         }
       else
-        preset ts.interfaceName [
+        device ts.interfaceName [
           "0.0.0.0"
           "::"
-        ]
-    else if transport == "yggdrasil" then
+        ];
+
+    yggdrasil =
       if !ygg.enable then
         { error = "transport yggdrasil requires services.yggdrasil.enable"; }
       else if
@@ -135,30 +107,77 @@ let
       then
         { error = "transport yggdrasil requires a fixed services.yggdrasil.settings.IfName such as ygg0"; }
       else
-        preset yggName [ "::" ]
-    else if transport == "nebula" then
-      if network == null || network == "" then
-        { error = "nebula.network must name an enabled services.nebula.networks entry"; }
-      else if net == null || !net.enable then
-        { error = "nebula.network requires ${path}.enable"; }
-      else if !builtins.isAttrs tun || (tun.disabled or net.tun.disable) != false then
-        {
-          error = "nebula.network requires an enabled TUN. Check ${path}.tun.disable and ${path}.settings.tun.disabled";
-        }
-      else if !validDevice nebulaName then
-        {
-          error = "nebula.network requires a fixed device. Check ${path}.tun.device and ${path}.settings.tun.dev";
-        }
+        device yggName [ "::" ];
+  };
+
+  nebula =
+    network: addresses:
+    let
+      net = config.services.nebula.networks.${network} or null;
+      path = "services.nebula.networks.${network}";
+      tun = net.settings.tun or { };
+      name = tun.dev or net.tun.device;
+    in
+    if network == null || network == "" then
+      { error = "network must name an enabled services.nebula.networks entry"; }
+    else if net == null || !net.enable then
+      { error = "requires ${path}.enable"; }
+    else if !builtins.isAttrs tun || (tun.disabled or net.tun.disable) != false then
+      { error = "requires an enabled TUN. Check ${path}.tun.disable and ${path}.settings.tun.disabled"; }
+    else if !validDevice name then
+      { error = "requires a fixed device. Check ${path}.tun.device and ${path}.settings.tun.dev"; }
+    else
+      device name (if addresses == [ ] then [ "0.0.0.0" ] else addresses);
+
+  resolveTransport =
+    t:
+    if t.type != "nebula" && t.network != null then
+      { error = "network is only valid for type nebula"; }
+    else if t.type == "device" then
+      if t.interfaces == [ ] then
+        { error = "interfaces must name at least one Linux device"; }
       else
-        preset nebulaName (if l.addresses == [ ] then [ "0.0.0.0" ] else l.addresses)
-    else if custom == null then
+        validate { inherit (t) interfaces addresses; }
+    else if t.interfaces != [ ] then
+      { error = "type ${t.type} supplies its own interface. Omit interfaces"; }
+    else if t.type == "nebula" then
+      nebula t.network t.addresses
+    else if t.addresses != [ ] then
+      { error = "type ${t.type} supplies its own addresses. Omit addresses"; }
+    else
+      presets.${t.type};
+  profiles = lib.mapAttrs (
+    name: t:
+    if builtins.elem name reserved || name == "" then
+      { error = "name is empty or reserved by Gate"; }
+    else
+      resolveTransport t // { inherit (t) requiredForReadiness; }
+  ) cfg.transports;
+
+  resolveListener =
+    _: l:
+    let
+      inherit (l) transport;
+      profile = profiles.${transport} or null;
+    in
+    if transport == "ip" then
+      validate l
+    else if transport == "nebula" then
+      { error = "use a named services.gate.transports entry with type nebula and a network"; }
+    else if l.interfaces != [ ] || l.addresses != [ ] then
+      { error = "transport ${transport} supplies its own binding. Omit interfaces and addresses"; }
+    else if presets ? ${transport} then
+      l // presets.${transport}
+    else if profile == null then
       { error = "transport ${transport} is unknown. Define services.gate.transports.${transport}"; }
+    else if profile ? error then
+      null # Report the invalid transport once, regardless of how many listeners use it.
     else if l.requiredForReadiness then
       { error = "set requiredForReadiness on services.gate.transports.${transport}"; }
     else
-      l // custom;
+      l // profile;
 
-  resolved = lib.mapAttrs resolve cfg.listeners;
+  resolved = lib.filterAttrs (_: l: l != null) (lib.mapAttrs resolveListener cfg.listeners);
   checksFor =
     prefix: attrs:
     lib.mapAttrsToList (

@@ -114,7 +114,9 @@ to about 320 KB of Rust, and 4,096 compile as a table in under a second.
 
 An unrestricted listener binds its UDP endpoints before starting its Pingora TCP service. Gate checks the process's own listening TCP sockets for readiness. A failed unrestricted bind causes Gate to exit so systemd can restart it.
 
-[Binding resolution](nix/transports.nix) turns direct interfaces, custom transports and provider presets into the same typed scope. It also supplies the addresses and device names for overlap checks and firewall rules. An optional device reports its first binding result before readiness. A required one must be active on every configured address.
+[Binding resolution](nix/transports.nix) happens during Nix evaluation. Named transports select explicit devices or derive an interface from Tailscale, a named Nebula network or Yggdrasil. The Tailscale and Yggdrasil shortcuts share the same resolver. Several transports may describe the same devices. Gate checks for overlapping sockets after it combines each binding with its listener's port. Firewall rules and generated Rust scopes use those same resolved bindings.
+
+An optional device reports its first binding result before readiness. A required one must be active on every configured address.
 
 [Device-bound listeners](src/device.rs) use Linux `SO_BINDTODEVICE` on both TCP and UDP before binding. Each interface gets its own Pingora descriptor table because Pingora keys descriptors by address and port. This allows distinct interfaces to bind the same wildcard address and port. A binding becomes active after Gate binds TCP and any UDP sockets and verifies the interface index again. Device replacement retires the endpoints while retaining the listener's HTTP/3 proxy.
 
