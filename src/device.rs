@@ -37,11 +37,15 @@ pub fn ready(listener: Text, scope: &Scope) -> bool {
     let states = STATES.lock().unwrap();
     match scope {
         Scope::Any => true,
-        Scope::Devices(names) => names
-            .iter()
-            .all(|name| matches!(states.get(&(listener, name)), Some(State::Active(_)))),
-        // A missing overlay never holds up unrelated sites during boot.
-        Scope::Overlay(name) => states.contains_key(&(listener, name)),
+        Scope::Devices {
+            names,
+            required_for_readiness,
+        } => names.iter().all(|name| {
+            // Even optional bindings must have attempted startup once.
+            states
+                .get(&(listener, name))
+                .is_some_and(|state| !required_for_readiness || matches!(state, State::Active(_)))
+        }),
     }
 }
 

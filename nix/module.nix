@@ -137,30 +137,14 @@ let
   mapRules = attrs: f: lib.concatLists (lib.mapAttrsToList f attrs);
   ts = config.services.tailscale;
   tailscaleCertDirectory = name: "/var/lib/gate-tailscale/${name}";
-  # Resolve presets once, so validation, firewall rules and generated sockets agree.
-  listeners = lib.mapAttrs (
-    _: l:
-    if l.transport == "tailscale" then
-      l // {
-        interfaces = [ ts.interfaceName ];
-        addresses = [ "0.0.0.0" "::" ];
-      }
-    else
-      l
-  ) cfg.listeners;
-  validDevice = name:
-    builtins.match "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}" name != null
-    && name != "default"; # reserved by networking.firewall.allInterfaces
+  bindings = import ./transports.nix { inherit lib config cfg rule; };
+  inherit (bindings) listeners;
   endpoints = lib.concatMap (
     l: map (addr: {
       inherit (l) interfaces port;
       ipv6 = lib.hasInfix ":" addr;
-      address =
-        if lib.hasInfix ":" addr && !lib.hasInfix "." addr then
-          (lib.network.ipv6.fromString addr).address
-        else
-          addr;
-    }) l.addresses
+      address = addr;
+    }) l.normalized
   ) (builtins.attrValues listeners);
   wildcard = e: builtins.elem e.address [ "0.0.0.0" "0:0:0:0:0:0:0:0" ];
   conflicts = a: b:
@@ -181,6 +165,7 @@ let
       a: builtins.length (builtins.filter (conflicts a) endpoints) == 1
     ) endpoints) "listeners overlap on the same address, port and interface")
   ]
+  ++ bindings.checks
   ++ mapRules listeners (
     n: l:
     let
@@ -194,17 +179,7 @@ let
       (rule (
         !(l.http3 || l.redirectPlainHTTP) || l.protocol == "https"
       ) "listeners.${n}.http3 requires TLS")
-      (rule (
-        l.transport != "tailscale" || (
-          ts.enable && ts.interfaceName != "userspace-networking"
-          && !(builtins.any (f: builtins.match "([[:space:]]*|.*[[:space:]])--?tun([=[:space:]].*)?" f != null) ts.extraDaemonFlags)
-          && cfg.listeners.${n}.interfaces == [ ] && cfg.listeners.${n}.addresses == [ ]
-        )
-      ) "listeners.${n} requires Tailscale with a single kernel interface. Set services.tailscale.interfaceName and omit addresses, interfaces and --tun overrides")
-      (rule (
-        builtins.all validDevice l.interfaces && l.interfaces == lib.unique l.interfaces
-      ) "listeners.${n} requires distinct, valid Linux interface names")
-      (rule (l.addresses != [ ] && names != [ ]) "listeners.${n} needs an address and host")
+      (rule (names != [ ]) "listeners.${n} needs a host")
       (rule (names == lib.unique names) "listeners.${n} has duplicate hostnames")
     ]
   )
@@ -402,11 +377,18 @@ in
         "nginx-set"
       ]) "raw" "Read a raw secret or extract the secure link secret from an nginx set directive.";
     } "Named secrets for expiring download links. Select a key with the route's signedLink option.";
+    transports = collection {
+      interfaces = list "Distinct Linux interfaces for this transport. Gate waits for existing devices and never creates them.";
+      addresses = list "Nonempty list of IPv4 or IPv6 addresses to bind on each device, without brackets.";
+      requiredForReadiness = flag "Wait for every device and socket of listeners using this transport before notifying systemd. By default missing devices retry in the background.";
+    } "Reusable bindings to existing network devices. The names ip, tailscale, nebula and yggdrasil are reserved.";
     listeners = collection {
-      transport = opt (types.enum [ "ip" "tailscale" ]) "ip"
-        "Use ordinary IP sockets or bind IPv4 and IPv6 to the kernel interface configured by services.tailscale.";
-      interfaces = list "Limit IP sockets to these Linux interfaces. An empty list accepts all interfaces. Omit for Tailscale.";
-      addresses = list "IPv4 or IPv6 addresses to bind, without brackets. Required for IP listeners. Omit for Tailscale.";
+      transport = opt types.str "ip"
+        "Use ip, tailscale, nebula, yggdrasil or a named services.gate.transports binding. Presets require an enabled provider with a fixed kernel device.";
+      nebula.network = optionalText "Name of the enabled services.nebula.networks entry. Required only for the nebula transport.";
+      interfaces = list "Limit IP sockets to these Linux interfaces. An empty list accepts all interfaces. Omit for other transports.";
+      addresses = list "IPv4 or IPv6 addresses without brackets. Required for ip, optional for nebula (defaults to 0.0.0.0). Omit for all other transports.";
+      requiredForReadiness = flag "Wait for all interfaces on a device-bound IP listener or preset before notifying systemd. By default retry in the background. For named transports set this on the transport instead. Unscoped IP listeners are always required.";
       port = req types.port "TCP port to listen on. HTTP/3 also uses this port over UDP.";
       protocol = req (types.enum [
         "http"

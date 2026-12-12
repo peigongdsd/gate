@@ -114,8 +114,8 @@ impl Ingress {
             .iter()
             .map(|l| {
                 let tcp = match l.scope {
-                    Scope::Devices(names) => names.len(),
-                    Scope::Any | Scope::Overlay(_) => 1,
+                    Scope::Devices { names, .. } => names.len(),
+                    Scope::Any => 1,
                 };
                 tcp + usize::from(l.http3)
             })
@@ -150,12 +150,11 @@ impl Ingress {
                         quic::start(&plan)?;
                     }
                 }
-                Scope::Devices(names) => {
+                Scope::Devices { names, .. } => {
                     for &name in names {
                         devices.push((plan.clone(), name));
                     }
                 }
-                Scope::Overlay(name) => devices.push((plan, name)),
             }
         }
         Ok(Self { services, devices })

@@ -25,11 +25,11 @@ For a quicker iteration, build a single check, for example
 | Check | What it exercises |
 | --- | --- |
 | `gate` | Release build, generated selector comparisons against an independent matcher, pruning equivalence, compiler limits and build-failure messages, session persistence and upstream selection |
-| `render` | Nix option descriptions, invalid declarations, fixed redirect origins, systemd restrictions, credential delivery, generated Rust values and typed references |
+| `render` | Nix option descriptions, invalid declarations, transport presets, provider overrides, scoped firewall rules, fixed redirect origins, systemd restrictions, credential delivery, generated Rust values and typed references |
 | `build-failure` | A host with an unsupported pattern fails the configured build with an explanation |
 | `service` | Shared workers, listener isolation, shutdown and bind failure recovery, table handoffs and captures, non-ASCII locations, network restrictions, upstream refusal and recovery, read timeouts and POST delivery after disconnect |
 | `login` | Private directory permissions, browser login, concurrent OIDC callbacks, independent sessions and logout across restart, policy enforcement, TLS resumption, concurrent aliases, file ranges, caching and streaming. Checks query preservation and upload limits over HTTP/1.1, HTTP/2 and HTTP/3 |
-| `tailscale` | Interface isolation on a shared port, late device creation and replacement, HTTP/1.1 through HTTP/3, independent certificate retrieval and rotation using the Tailscale CLI and a local API fixture |
+| `tailscale` | Interface isolation on port 443, reusable device bindings, optional and required readiness, repeated device replacement, HTTP/1.1 through HTTP/3, independent certificate retrieval and rotation using the Tailscale CLI and a local API fixture |
 | `dns01` | Wildcard issuance, renewal with an open connection and recovery from an invalid replacement |
 
 For a quick compiler check, run `cargo test --locked -p gate-codegen`.

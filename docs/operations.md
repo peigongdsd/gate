@@ -33,6 +33,41 @@ the application. A redirect can use a fixed HTTP(S) origin followed by
 `{path}`, which already includes the leading slash. Placeholders and regex
 captures apply only to the path. An invalid expanded path returns HTTP 400.
 
+## Device bindings
+
+Gate opens sockets on devices that already exist or appear later. Configure
+the network service separately. Port, protocol, HTTP/3 and `openFirewall`
+belong to the listener. A named transport supplies the complete binding for
+every listener that uses it.
+
+| Listener transport | NixOS configuration | Addresses |
+| --- | --- | --- |
+| `ip` (default) | Set `interfaces` to one or more device names, or leave it empty for all interfaces. | Explicit `addresses` required. |
+| Custom name | Set `services.gate.transports.<name>.interfaces` and `.addresses`. Both lists must be nonempty. | Inherited from the transport. |
+| `tailscale` | Enable `services.tailscale` with a kernel `interfaceName`. Userspace mode and `--tun` overrides are rejected. | Both IPv4 and IPv6. |
+| `nebula` | Set `nebula.network` to an enabled network under `services.nebula.networks`. Its TUN must be enabled. | IPv4 by default. Set listener `addresses` explicitly for IPv6. |
+| `yggdrasil` | Enable `services.yggdrasil` and set `services.yggdrasil.settings.IfName` to a fixed device name, such as `"ygg0"`. Missing, empty, null, `auto` and `none` are rejected. | IPv6 only. |
+
+For Nebula, NixOS normally names the device for network `lab` `nebula.lab`.
+Gate uses the effective settings. Values of `settings.tun.dev` and
+`settings.tun.disabled` take precedence over `tun.device` and `tun.disable`.
+
+Make overlapping binds on the same port disjoint by device. An unrestricted
+wildcard already covers every device in that address family. With
+`openFirewall = true`, a scoped listener opens TCP and any HTTP/3 UDP port
+only on its devices. A local process can still reach a locally assigned
+address. Use application authentication where you need an identity.
+
+Unscoped listeners must bind at startup. For device-bound listeners the default
+is `requiredForReadiness = false`. Gate attempts each binding once before
+signalling readiness. A missing device shows as `waiting`, a bind failure as
+`retrying` and a successful bind as `active` in `gate status`. Gate retries
+every second and never broadens the binding. To wait for every address and
+device, set `requiredForReadiness = true` on the named transport or on the
+direct or preset listener. Gate exits on startup timeout after 25 seconds
+and systemd retries. The setting affects the initial readiness notification
+only. Healthy listeners keep serving if a device later disappears.
+
 ## Tailscale listeners and certificates
 
 The [Tailscale example](../README.md#public-and-tailscale-sites-on-one-port) shares one port across

@@ -18,7 +18,7 @@ for that host.
 - 🧪 **Mistakes fail the build.** Bad regexes, unknown upstreams or policies, and invalid origins stop `nixos-rebuild`, not production traffic.
 - 🔐 **OIDC sign-in and group policies built in.** Protect apps that have no login of their own.
 - ⏪ **Rolls back with the system.** The proxy, its routes and its policies live in the same NixOS generation as the services behind them.
-- 🌐 **Modern transport.** HTTP/1.1, HTTP/2 and experimental HTTP/3, ACME certificates reloaded without dropping connections, and public and Tailscale sites on the same port.
+- 🌐 **Modern transport.** HTTP/1.1, HTTP/2 and experimental HTTP/3, ACME certificates reloaded without dropping connections, and per-interface listeners for Tailscale, Nebula and Yggdrasil.
 
 ## Contents
 
@@ -188,8 +188,8 @@ for shared callback hosts and forward authentication.
 
 Gate binds each listener to its own network interface, so a public site and a
 tailnet-only site can both use port 443, each with its own virtual hosts. A
-listener with `transport = "tailscale"` follows the Tailscale interface instead
-of binding IP addresses.
+listener with `transport = "tailscale"` binds both IPv4 and IPv6 on the
+kernel interface selected by the Tailscale module.
 
 ```nix
 services.tailscale.enable = true;
@@ -229,6 +229,55 @@ Use tailnet grants to choose who can connect, or add a Gate access policy for
 user sign-in. See
 [Tailscale listeners and certificates](docs/operations.md#tailscale-listeners-and-certificates)
 for firewall details and certificate renewal.
+
+## Other device-bound listeners
+
+Use `interfaces` on a single IP listener, or give a binding a name when
+several listeners share it. For example, these two ports follow the same
+office network. The other two listeners take their device names from the
+corresponding NixOS services. This fragment assumes the providers are already
+configured and the virtual hosts and certificates are declared separately.
+
+```nix
+services.gate = {
+  transports.office = {
+    interfaces = [ "office0" ];
+    addresses = [ "0.0.0.0" "::" ];
+  };
+
+  listeners = {
+    office = {
+      transport = "office";
+      protocol = "https";
+      port = 443;
+      openFirewall = true;
+    };
+    reports = {
+      transport = "office";
+      protocol = "https";
+      port = 8443;
+    };
+    lab = {
+      transport = "nebula";
+      nebula.network = "lab";
+      protocol = "https";
+      port = 443;
+    };
+    mesh = {
+      transport = "yggdrasil";
+      protocol = "https";
+      port = 443;
+    };
+  };
+};
+```
+
+Gate only manages the sockets. If a device is missing, other listeners can
+start and Gate retries that device in the background. Set
+`requiredForReadiness = true` on a named transport, a direct device listener
+or a preset to make systemd wait for all its sockets. See
+[device bindings](docs/operations.md#device-bindings) for provider options
+and how to check which listeners are active.
 
 ## How it works
 

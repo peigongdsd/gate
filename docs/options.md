@@ -134,7 +134,7 @@ attribute set of (submodule)
 
 ## services\.gate\.listeners\.\<name>\.addresses
 
-IPv4 or IPv6 addresses to bind, without brackets\. Required for IP listeners\. Omit for Tailscale\.
+IPv4 or IPv6 addresses without brackets\. Required for ip, optional for nebula (defaults to 0\.0\.0\.0)\. Omit for all other transports\.
 
 *Type:*
 list of string
@@ -186,7 +186,7 @@ false
 
 ## services\.gate\.listeners\.\<name>\.interfaces
 
-Limit IP sockets to these Linux interfaces\. An empty list accepts all interfaces\. Omit for Tailscale\.
+Limit IP sockets to these Linux interfaces\. An empty list accepts all interfaces\. Omit for other transports\.
 
 *Type:*
 list of string
@@ -195,6 +195,19 @@ list of string
 
 ```nix
 [ ]
+```
+
+## services\.gate\.listeners\.\<name>\.nebula\.network
+
+Name of the enabled services\.nebula\.networks entry\. Required only for the nebula transport\.
+
+*Type:*
+null or string
+
+*Default:*
+
+```nix
+null
 ```
 
 ## services\.gate\.listeners\.\<name>\.openFirewall
@@ -237,12 +250,25 @@ boolean
 false
 ```
 
-## services\.gate\.listeners\.\<name>\.transport
+## services\.gate\.listeners\.\<name>\.requiredForReadiness
 
-Use ordinary IP sockets or bind IPv4 and IPv6 to the kernel interface configured by services\.tailscale\.
+Wait for all interfaces on a device-bound IP listener or preset before notifying systemd\. By default retry in the background\. For named transports set this on the transport instead\. Unscoped IP listeners are always required\.
 
 *Type:*
-one of “ip”, “tailscale”
+boolean
+
+*Default:*
+
+```nix
+false
+```
+
+## services\.gate\.listeners\.\<name>\.transport
+
+Use ip, tailscale, nebula, yggdrasil or a named services\.gate\.transports binding\. Presets require an enabled provider with a fixed kernel device\.
+
+*Type:*
+string
 
 *Default:*
 
@@ -396,6 +422,58 @@ list of string
 
 ```nix
 [ ]
+```
+
+## services\.gate\.transports
+
+Reusable bindings to existing network devices\. The names ip, tailscale, nebula and yggdrasil are reserved\.
+
+*Type:*
+attribute set of (submodule)
+
+*Default:*
+
+```nix
+{ }
+```
+
+## services\.gate\.transports\.\<name>\.addresses
+
+Nonempty list of IPv4 or IPv6 addresses to bind on each device, without brackets\.
+
+*Type:*
+list of string
+
+*Default:*
+
+```nix
+[ ]
+```
+
+## services\.gate\.transports\.\<name>\.interfaces
+
+Distinct Linux interfaces for this transport\. Gate waits for existing devices and never creates them\.
+
+*Type:*
+list of string
+
+*Default:*
+
+```nix
+[ ]
+```
+
+## services\.gate\.transports\.\<name>\.requiredForReadiness
+
+Wait for every device and socket of listeners using this transport before notifying systemd\. By default missing devices retry in the background\.
+
+*Type:*
+boolean
+
+*Default:*
+
+```nix
+false
 ```
 
 ## services\.gate\.upstreams

@@ -20,9 +20,10 @@ pub struct NetworkId(pub usize);
 #[derive(Debug)]
 pub enum Scope {
     Any,
-    Devices(&'static [Text]),
-    /// An overlay daemon may create this device after Gate starts.
-    Overlay(Text),
+    Devices {
+        names: &'static [Text],
+        required_for_readiness: bool,
+    },
 }
 #[derive(Debug)]
 pub struct Listener {

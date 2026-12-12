@@ -70,9 +70,11 @@ let
       compression = toString l.compressionLevel;
       redirect_plain = boolToString l.redirectPlainHTTP;
       scope =
-        if l.transport == "tailscale" then "Scope::Overlay(${quote (builtins.head l.interfaces)})"
-        else if l.interfaces == [ ] then "Scope::Any"
-        else "Scope::Devices(${strings l.interfaces})";
+        if l.interfaces == [ ] then "Scope::Any"
+        else struct "Scope::Devices" {
+          names = strings l.interfaces;
+          required_for_readiness = boolToString l.requiredForReadiness;
+        };
       binds = strings (
         map (
           addr: (if lib.hasInfix ":" addr then "[${addr}]" else addr) + ":${toString l.port}"
