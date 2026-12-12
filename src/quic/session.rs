@@ -114,9 +114,11 @@ pub(super) async fn process(
         read: 0,
         sent: 0,
         finished: false,
-        read_timeout: None,
-        write_timeout: None,
-        drain_timeout: None,
+        // A transport keepalive must not let a stalled body or blocked
+        // response keep this request alive indefinitely.
+        read_timeout: Some(Duration::from_secs(60)),
+        write_timeout: Some(Duration::from_secs(60)),
+        drain_timeout: Some(Duration::from_secs(60)),
     };
     // FIN often arrives with HEADERS. Detect an empty body without waiting
     // for DATA (e.g. a client may be waiting for 100 Continue). Only a

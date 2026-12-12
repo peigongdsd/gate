@@ -13,7 +13,10 @@ use h3::{
 use std::{
     future::Future,
     pin::{pin, Pin},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     task::{ready, Context, Poll},
 };
 
@@ -23,12 +26,23 @@ type Incoming = Result<(quinn::SendStream, quinn::RecvStream), quinn::Connection
 
 // h3 accepts one request at a time, before resolving headers. Pair the stop
 // observer with that accept, never with the order in which headers arrive.
-#[derive(Clone, Default)]
-pub(super) struct Cancellation(Arc<Mutex<Option<Stopped>>>);
+#[derive(Default)]
+pub(super) struct StreamState {
+    stopped: Mutex<Option<Stopped>>,
+    resets: AtomicUsize,
+}
 
-impl Cancellation {
+impl StreamState {
     pub fn take(&self) -> Stopped {
-        self.0.lock().unwrap().take().expect("accepted QUIC stream")
+        self.stopped
+            .lock()
+            .unwrap()
+            .take()
+            .expect("accepted QUIC stream")
+    }
+
+    pub fn resets(&self) -> usize {
+        self.resets.load(Ordering::Relaxed)
     }
 }
 
@@ -36,11 +50,11 @@ pub(super) struct Transport {
     connection: quinn::Connection,
     control: h3_quinn::Connection,
     requests: Pin<Box<dyn Stream<Item = Incoming> + Send + Sync>>,
-    cancel: Cancellation,
+    state: Arc<StreamState>,
 }
 
 impl Transport {
-    pub fn new(connection: quinn::Connection, cancel: Cancellation) -> Self {
+    pub fn new(connection: quinn::Connection, state: Arc<StreamState>) -> Self {
         let conn = connection.clone();
         let requests = async_stream::stream! {
             loop { yield conn.accept_bi().await; }
@@ -49,7 +63,7 @@ impl Transport {
             control: h3_quinn::Connection::new(connection.clone()),
             connection,
             requests: Box::pin(requests),
-            cancel,
+            state,
         }
     }
 }
@@ -75,17 +89,18 @@ impl quic::Connection<Bytes> for Transport {
                 quinn::ConnectionError::TimedOut => ConnError::Timeout,
                 other => ConnError::Undefined(Arc::new(other)),
             })?;
-        *self.cancel.0.lock().unwrap() = Some(Box::pin(send.stopped()));
+        *self.state.stopped.lock().unwrap() = Some(Box::pin(send.stopped()));
         Poll::Ready(Ok(Bidi {
             send,
             recv,
             pending: None,
             finished: false,
+            state: self.state.clone(),
         }))
     }
 
     fn opener(&self) -> Self {
-        Self::new(self.connection.clone(), Cancellation::default())
+        Self::new(self.connection.clone(), self.state.clone())
     }
 }
 
@@ -116,6 +131,7 @@ pub(super) struct Bidi {
     recv: quinn::RecvStream,
     pending: Option<WriteBuf<Bytes>>,
     finished: bool,
+    state: Arc<StreamState>,
 }
 
 impl Drop for Bidi {
@@ -199,6 +215,10 @@ impl quic::SendStream<Bytes> for Bidi {
     }
 
     fn reset(&mut self, code: u64) {
+        if self.finished {
+            return;
+        }
+        self.state.resets.fetch_add(1, Ordering::Relaxed);
         let _ = self.send.reset(code.try_into().expect("QUIC error code"));
         self.finished = true;
     }

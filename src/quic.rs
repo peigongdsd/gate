@@ -6,8 +6,19 @@ mod transport;
 use crate::{device, ingress::Plan, proxy::Gateway, routing::ListenerHosts, tls};
 use anyhow::{Context, Result};
 use pingora::{proxy::HttpProxy, server::ShutdownWatch};
-use std::{net::SocketAddr, sync::Arc};
-use tokio::task::JoinSet;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+
+// h3 0.0.8 can retain a stream ID if its resolver is dropped, and Quinn
+// 0.11.12 can retain a stopped() waiter after a local reset. Bound both
+// by retiring the connection, never by sending FIN on a truncated reply.
+const RESET_BUDGET: usize = 64;
+const DRAIN_LIMIT: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(30);
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
 
 pub struct Endpoints(Vec<quinn::Endpoint>);
 
@@ -32,9 +43,14 @@ pub fn bind(plan: &Plan, interface: Option<&str>) -> Result<Endpoints> {
             plan.hosts.clone(),
         )));
     tls.alpn_protocols = vec![b"h3".to_vec()];
-    let cfg = quinn::ServerConfig::with_crypto(Arc::new(
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from(tls)?,
     ));
+    // Transport silence can be normal during a long poll. Enforce actual
+    // application idleness separately in serve(), independent of QUIC PINGs.
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(KEEP_ALIVE));
+    cfg.transport_config(Arc::new(transport));
     plan.listener
         .binds
         .iter()
@@ -108,26 +124,30 @@ async fn serve(
         .and_then(|data| data.server_name)
         .context("missing SNI")?;
     let host = hosts.find(&sni).context("unrecognized SNI")?;
-    let cancel = transport::Cancellation::default();
-    let mut h3 = h3::server::builder()
-        .max_field_section_size(crate::MAX_HEADER_BYTES as u64)
-        .build(transport::Transport::new(conn.clone(), cancel.clone()))
-        .await?;
+    let state = Arc::new(transport::StreamState::default());
+    let mut h3 = timeout(
+        IDLE,
+        h3::server::builder()
+            .max_field_section_size(crate::MAX_HEADER_BYTES as u64)
+            .build(transport::Transport::new(conn.clone(), state.clone())),
+    )
+    .await??;
     let mut streams = JoinSet::new();
-    loop {
+    while state.resets() < RESET_BUDGET {
         tokio::select! {
             Some(result) = streams.join_next(), if !streams.is_empty() => completed(result),
-            _ = conn.closed() => break,
+            _ = conn.closed() => return Ok(()),
+            _ = sleep(IDLE), if streams.is_empty() => return Ok(()),
             req = h3.accept() => {
-                let Some(req) = req? else { break };
-                let stopped = cancel.take();
+                let Some(req) = req? else { return Ok(()) };
+                let stopped = state.take();
                 let host = host.clone();
                 let app = app.clone();
                 let shutdown = shutdown.clone();
                 let peer = conn.remote_address();
                 streams.spawn(async move {
                     let process = async {
-                        let (request, stream) = req.resolve_request().await?;
+                        let (request, stream) = timeout(IDLE, req.resolve_request()).await??;
                         session::process(&app, &shutdown, request, stream, host, peer, local).await
                     };
                     tokio::pin!(process);
@@ -143,5 +163,20 @@ async fn serve(
             }
         }
     }
-    Ok(())
+    // h3 adds this offset to the last accepted ID. GOAWAY identifies
+    // the first *unprocessed* request, so use the next stream ID.
+    // Only Gate's tasks determine completion: h3 may still hold stale IDs.
+    timeout(DRAIN_LIMIT, async {
+        h3.shutdown(1).await?;
+        while let Some(result) = streams.join_next().await {
+            completed(result);
+        }
+        // Returning drops h3, which immediately closes Quinn. Allow queued
+        // FINs and the GOAWAY to reach the peer before that happens.
+        let grace = (conn.rtt() * 3).max(Duration::from_secs(1));
+        let _ = timeout(grace, conn.closed()).await;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("HTTP/3 drain timed out")?
 }

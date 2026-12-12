@@ -7,7 +7,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 
 from aioquic.asyncio import QuicConnectionProtocol, connect
-from aioquic.h3.connection import H3_ALPN, H3Connection
+from aioquic.buffer import Buffer
+from aioquic.h3.connection import H3_ALPN, FrameType, H3Connection
 from aioquic.h3.events import DataReceived, HeadersReceived
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.events import ConnectionTerminated, StreamDataReceived, StreamReset
@@ -29,10 +30,22 @@ class Response:
         return bytes(self.body)
 
 
+class ObservedH3(H3Connection):
+    # aioquic does not expose GOAWAY as an application event.
+    def __init__(self, quic):
+        super().__init__(quic)
+        self.goaway = asyncio.get_running_loop().create_future()
+
+    def _handle_control_frame(self, frame_type, frame_data):
+        if frame_type == FrameType.GOAWAY and not self.goaway.done():
+            self.goaway.set_result(Buffer(data=frame_data).pull_uint_var())
+        super()._handle_control_frame(frame_type, frame_data)
+
+
 class Client(QuicConnectionProtocol):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.http = H3Connection(self._quic)
+        self.http = ObservedH3(self._quic)
         self.requests = {}
 
     def quic_event_received(self, event):
@@ -175,6 +188,50 @@ async def cancellation(c, backend):
     assert await c.request("/probe/ok").wait() == b"ok"
 
 
+async def retirement(backend):
+    async with client() as c:
+        backend.release.clear()
+        sibling = c.request("/probe/sibling")
+        await backend.wait_for(1)
+        # Normal reuse does not consume the reset budget. Exercise both
+        # cancellation before dispatch and locally reset partial responses.
+        for i in range(64):
+            assert await c.request("/probe/ok").wait() == b"ok"
+            if i % 2:
+                broken = c.request("/probe/truncated")
+            else:
+                broken = c.request("/probe/headers")
+                c.cancel(broken)
+            await asyncio.wait_for(broken.ended.wait(), 3)
+            assert broken.reset is not None and broken.reset >= 0
+        first_rejected = await asyncio.wait_for(c.http.goaway, 3)
+        assert first_rejected == broken.stream + 4, first_rejected
+        assert not sibling.ended.is_set()
+        backend.release.set()
+        assert await sibling.wait() == b"ok"
+        await asyncio.wait_for(c.wait_closed(), 5)
+    await backend.wait_for(0)
+
+
+async def quiet_request(backend):
+    # Both peers are silent beyond the transport's 30 second default. Only
+    # the connection with no in-flight request should be retired.
+    async with client() as idle, client() as active:
+        assert await idle.request("/probe/ok").wait() == b"ok"
+        backend.release.clear()
+        quiet = active.request("/probe/sibling")
+        await backend.wait_for(1)
+        start = asyncio.get_running_loop().time()
+        await asyncio.wait_for(idle.wait_closed(), 40)
+        assert asyncio.get_running_loop().time() - start >= 28
+        await asyncio.sleep(2)
+        assert not quiet.ended.is_set()
+        backend.release.set()
+        assert await quiet.wait() == b"ok"
+        assert await active.request("/probe/ok").wait() == b"ok"
+    await backend.wait_for(0)
+
+
 async def parity(c):
     await c.request("/api").wait(401)
     await c.request("/inspect", authority="legacy.test:9443").wait(421)
@@ -206,6 +263,8 @@ async def parity(c):
 async def main():
     backend = Backend()
     async with await asyncio.start_server(backend.handle, "127.0.0.1", 8101):
+        await retirement(backend)
+        await quiet_request(backend)
         async with client() as c:
             await cancellation(c, backend)
             await parity(c)
