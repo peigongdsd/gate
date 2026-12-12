@@ -44,7 +44,7 @@ regex = "1"
 ipnet = "2"
 md-5 = "0.10"
 subtle = "2"
-rustix = { version = "1", features = ["fs", "net"] }
+rustix = { version = "1", features = ["fs", "net", "process"] }
 mime_guess = "2"
 socket2 = { version = "0.6", features = ["all"] }
 percent-encoding = "2"

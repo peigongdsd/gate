@@ -483,6 +483,19 @@ positive integer, meaning >0
 60
 ```
 
+## services\.gate\.upstreams\.\<name>\.keepaliveTimeoutSeconds
+
+Seconds to retain an unused backend connection for reuse after a request completes\.
+
+*Type:*
+positive integer, meaning >0
+
+*Default:*
+
+```nix
+60
+```
+
 ## services\.gate\.upstreams\.\<name>\.protocol
 
 Protocol for connections from Gate to this pool, independent of the public listener\.

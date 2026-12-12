@@ -417,6 +417,7 @@ impl ProxyHttp for Gateway {
         peer.group_key = index as u64 + 1;
         peer.options.ca = self.rules.cas.get(u.name).cloned();
         peer.options.connection_timeout = Some(Duration::from_secs(u.connect));
+        peer.options.idle_timeout = Some(Duration::from_secs(u.keepalive));
         peer.options.read_timeout = Some(u.timeout(ctx.ws));
         peer.options.write_timeout = Some(u.timeout(ctx.ws));
         Ok(Box::new(peer))

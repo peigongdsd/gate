@@ -10,8 +10,9 @@ use crate::{
 use anyhow::Result;
 use async_trait::async_trait;
 use pingora::{
+    connectors::ConnectorOptions,
     listeners::{tls::TlsSettings, TcpSocketOptions},
-    proxy::{http_proxy_service_with_name, HttpProxy},
+    proxy::{HttpProxy, ProxyServiceBuilder},
     server::{configuration::ServerConf, ListenFds, ShutdownWatch},
     services::{listening, Service},
 };
@@ -28,6 +29,7 @@ pub(crate) struct Plan {
     pub hosts: Arc<ListenerHosts>,
     pub cache: Arc<tls::Certificates>,
     conf: Arc<ServerConf>,
+    idle_slots: usize,
     auth: Option<Arc<auth::Auth>>,
     rules: Arc<routes::Rules>,
 }
@@ -41,11 +43,15 @@ impl Plan {
             bridge,
             self.rules.clone(),
         );
-        let name = self.listener.name;
+        let mut options = ConnectorOptions::from_server_conf(&self.conf);
+        options.keepalive_pool_size = self.idle_slots;
+        let service = ProxyServiceBuilder::new(&self.conf, gateway).client_options(options);
         if bridge {
-            http_proxy_service_with_name(&self.conf, gateway, &format!("{name} HTTP/3 bridge"))
+            service
+                .name(format!("{} HTTP/3 bridge", self.listener.name))
+                .build()
         } else {
-            http_proxy_service_with_name(&self.conf, gateway, name)
+            service.name(self.listener.name).build()
         }
     }
 
@@ -95,12 +101,31 @@ impl Ingress {
         let rules = routes::Rules::load()?;
         let mut services = Vec::new();
         let mut devices = Vec::new();
+        // Each device-bound TCP service and each HTTP/3 bridge owns a connector.
+        // Budget idle sockets across them independently of the worker count.
+        let connectors: usize = SITE
+            .listeners
+            .iter()
+            .map(|l| {
+                let tcp = match l.scope {
+                    Scope::Devices(names) => names.len(),
+                    Scope::Any | Scope::Overlay(_) => 1,
+                };
+                tcp + usize::from(l.http3)
+            })
+            .sum();
+        use rustix::process::{getrlimit, Resource};
+        let fd_limit = getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX);
+        let budget = (fd_limit / 4).min(256) as usize;
+        // Keep at least one reusable connection per connector on very large sites.
+        let idle_slots = (budget / connectors.max(1)).max(1);
         for l in SITE.listeners {
             let plan = Plan {
                 listener: l,
                 hosts: Arc::new(ListenerHosts::new(l, SITE.hosts)?),
                 cache: cache.clone(),
                 conf: conf.clone(),
+                idle_slots,
                 auth: auth.clone(),
                 rules: rules.clone(),
             };

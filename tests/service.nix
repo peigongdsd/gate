@@ -8,6 +8,7 @@ pkgs.testers.runNixOSTest {
     # Remove the second address later to exercise a failed listener startup.
     networking.interfaces.lo.ipv4.addresses = [ { address = "192.0.2.10"; prefixLength = 32; } ];
     systemd.services.gate.serviceConfig.Restart = lib.mkForce "no";
+    systemd.services.gate.serviceConfig.LimitNOFILE = 128;
     services.gate = {
       enable = true;
       listeners.test = {
@@ -26,6 +27,12 @@ pkgs.testers.runNixOSTest {
         access = "public";
         locations."/".returnStatus = 204;
       };
+      upstreams.app.keepaliveTimeoutSeconds = 2;
+      upstreams.long = {
+        endpoints = [ { address = "127.0.0.1"; port = 8100; } ];
+        keepaliveTimeoutSeconds = 2;
+      };
+      upstreams.burst.endpoints = [ { address = "127.0.0.1"; port = 8100; } ];
       upstreams.app.idleTimeoutSeconds = 2;
       upstreams.app.endpoints = [
         {
@@ -40,6 +47,8 @@ pkgs.testers.runNixOSTest {
         # Neither /ap nor /ap/... needs a corresponding literal location.
         routing.tablePrefixes = [ "/docs/special" "/ap" "/docs" ];
         locations."/".proxyTo = "app";
+        locations."/burst".proxyTo = "burst";
+        locations."/active".proxyTo = "long";
         locations."/café" = { proxyTo = "app"; stripPrefix = true; };
         locations."/api".returnStatus = 410;
         locations."/docs" = { returnStatus = 410; };
@@ -145,6 +154,22 @@ pkgs.testers.runNixOSTest {
     assert edge.succeed(other + " -H 'Host: other.test:8101'") == "204"
     assert edge.succeed(other + " -H 'Host: edge.test:8099'") == "421"
     assert edge.succeed("curl -sS -H 'Host: other.test:8101' -o /dev/null -w '%{http_code}' http://127.0.0.1:8099/") == "421"
+    with subtest("upstream keepalive expires only between requests"):
+        sockets = "ss -Hnt state established 'sport = :8100'"
+        peer = edge.succeed(base + "/peer")
+        assert peer.isdigit() and edge.succeed(base + "/peer") == peer
+        # Count the backend side specifically so a fresh request cannot hide a retained socket.
+        assert edge.succeed(sockets).strip()
+        edge.wait_until_succeeds(f'test -z "$({sockets})"', timeout=10)
+        assert edge.succeed(base + "/active --max-time 10").isdigit()
+    with subtest("concurrent requests share the upstream idle socket budget"):
+        # The backend barrier requires all 20 requests to be active before any finishes.
+        edge.succeed("seq 20 | xargs -P20 -I@ " + base + "/burst --fail --max-time 40 -o /tmp/burst-@")
+        replies = edge.succeed("awk '1' /tmp/burst-*").split()
+        assert len(set(replies)) == 20 and all(p.isdigit() for p in replies), replies
+        # 128 descriptors / 4 / 2 listener connectors = 16 retained per connector.
+        edge.wait_until_succeeds(f'test "$({sockets} | wc -l)" -le 16', timeout=5)
+        assert edge.succeed(sockets).strip()
     def backend_status(path, args=""):
         return edge.succeed(base + path + " --max-time 10 -o /dev/null -w '%{http_code}' " + args)
 

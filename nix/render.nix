@@ -93,6 +93,7 @@ let
       authority = optionalString u.hostHeader;
       connect = toString u.connectTimeoutSeconds;
       idle = toString u.idleTimeoutSeconds;
+      keepalive = toString u.keepaliveTimeoutSeconds;
       ws_idle = toString u.websocketIdleTimeoutSeconds;
       endpoints = array (map endpoint u.endpoints);
     };

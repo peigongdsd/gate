@@ -438,6 +438,9 @@ in
       idleTimeoutSeconds =
         opt types.ints.positive 60
           "Read and write timeouts in seconds for ordinary upstream requests.";
+      keepaliveTimeoutSeconds =
+        opt types.ints.positive 60
+          "Seconds to retain an unused backend connection for reuse after a request completes.";
       websocketIdleTimeoutSeconds =
         opt types.ints.positive 3600
           "Read and write timeouts in seconds for upgraded WebSocket connections.";

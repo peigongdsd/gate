@@ -181,6 +181,7 @@ pub struct Pool {
     pub authority: Option<Text>,
     pub connect: u64,
     pub idle: u64,
+    pub keepalive: u64,
     pub ws_idle: u64,
 }
 #[derive(Debug)]
