@@ -187,7 +187,9 @@ TCP certificate selection, request authority and plaintext redirects use the rec
 
 A route has one action. It can proxy to a named pool, serve a confined file, redirect, or send a local status. Routes inherit host access policy and can explicitly override it. Unknown hosts and unmatched paths are rejected. Headers from clients cannot supply a verified user identity or client IP.
 
-Gate installs the AWS-LC rustls provider before starting Pingora or creating outbound clients. This enables hybrid X25519MLKEM768 key exchange with compatible clients and retains classical groups. Some dependencies still compile Ring support. Certificate loading and QUIC use the same process provider.
+Gate installs a single rustls provider before starting Pingora or creating outbound clients. It prepends the [hybrid key exchange used by Iroh](https://github.com/n0-computer/noq/pull/937) to ring’s default groups. For TLS 1.3, `X25519MLKEM768` combines ring’s X25519 with RustCrypto’s ML-KEM-768. Rustls 0.23.49 prefers the hybrid group on the server even when a client lists X25519 first. Peers that only support classical groups can still connect.
+
+Gate uses `noq-proto` only for its rustls key exchange group. Quinn still handles QUIC and uses the same provider as TCP. This removes the AWS-LC dependency. Ring still includes native C and assembly.
 
 TCP and QUIC use rustls with the same SNI certificate resolver and the default server session resumption settings. Reload checks the chain against its trust roots, verifies every configured DNS name, and checks that the private key matches. Full handshakes check the current chain's validity interval and present that chain. A resumed connection can continue without receiving a new certificate. To verify a renewal, use a fresh client with no cached TLS session.
 
@@ -213,7 +215,7 @@ session.
 
 Gate requires a fresh signed ID token during renewal. Login and renewal share issuer, client audience, allowed algorithm and expiry checks. The subject must remain the same. Gate checks the original nonce if the issuer returns it. A rejected grant or invalid identity ends the session. A temporary failure delays another attempt for three seconds and cannot extend the lifetime of the old identity.
 
-The [encrypted grant](src/auth/grant.rs) lives in a separate redb table, outside ordinary request reads and timestamp writes. Gate derives an AES-256-GCM key with HKDF-SHA256 from the provider's runtime client secret. A random nonce protects each write and the authenticated data includes the session hash and site binding. A rotated token and its identity commit together. If the issuer omits a replacement, the existing grant remains. Logout and pruning remove both records. Local logout needs the session's CSRF value and matching origin even during an issuer outage.
+The [encrypted grant](src/auth/grant.rs) lives in a separate redb table, outside ordinary request reads and timestamp writes. Gate uses RustCrypto’s HKDF-SHA256 to derive an AES-256-GCM key from the provider's runtime client secret. A random nonce protects each write and the authenticated data includes the session hash and site binding. A rotated token and its identity commit together. If the issuer omits a replacement, the existing grant remains. Logout and pruning remove both records. Local logout needs the session's CSRF value and matching origin even during an issuer outage.
 
 The daemon opens one redb handle. Login and logout transitions commit durably before Gate returns success. Each native OIDC session lookup reads the session from redb. Gate keeps at most 256 pending last-seen timestamps, coalescing repeated activity for the same session. A worker flushes them every five seconds and prunes expired sessions and pending logins every five minutes. A crash can lose recent activity and cause slightly earlier idle expiry.
 

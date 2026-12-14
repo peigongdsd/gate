@@ -24,8 +24,18 @@ pkgs.testers.runNixOSTest {
             assert owner == "700:gate:gate", (directory, owner)
     edge.wait_for_open_port(9443)
     with subtest("TLS 1.3 hybrid and classical key exchange"):
-        for group in ["X25519MLKEM768", "X25519"]:
-            edge.succeed(f"openssl s_client -connect 127.0.0.1:9443 -servername app.test -verify_hostname app.test -CAfile /run/fixture/ca.pem -verify_return_error -tls1_3 -groups {group} -brief </dev/null")
+        def handshake(groups):
+            return edge.succeed(
+                "openssl s_client -connect 127.0.0.1:9443 -servername app.test "
+                "-verify_hostname app.test -CAfile /run/fixture/ca.pem -verify_return_error "
+                f"-tls1_3 -groups '{groups}' -brief </dev/null 2>&1"
+            )
+
+        handshake("X25519")
+        # Asterisks tell OpenSSL to send both shares, regardless of client preference.
+        for offer in ["X25519MLKEM768", "*X25519MLKEM768:*X25519", "*X25519:*X25519MLKEM768"]:
+            result = handshake(offer)
+            assert "Negotiated TLS1.3 group: X25519MLKEM768" in result.splitlines(), (offer, result)
     edge.wait_for_open_port(9444)
     c = "curl -sS --cacert /run/fixture/ca.pem -c /tmp/jar -b /tmp/jar "
     base = "https://app.test:9443"

@@ -25,8 +25,20 @@ use std::{
 };
 use x509_parser::prelude::{FromDer, X509Certificate};
 
+fn crypto_provider() -> rustls::crypto::CryptoProvider {
+    #[expect(
+        deprecated,
+        reason = "ring alone lacks PQ support, supplied by noq-proto below"
+    )]
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider
+        .kx_groups
+        .insert(0, noq_proto::crypto::rustls::X25519MLKEM768);
+    provider
+}
+
 pub fn install_provider() -> Result<()> {
-    rustls::crypto::aws_lc_rs::default_provider()
+    crypto_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("rustls provider already installed"))
 }
@@ -219,5 +231,25 @@ impl rustls::server::ResolvesServerCert for Resolver {
         let p = pairs.get(h.name)?;
         let now = UnixTime::now().as_secs() as i64;
         (p.valid_from <= now && now < p.valid_until).then(|| p.key.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::NamedGroup;
+
+    #[test]
+    fn prefer_hybrid_and_keep_classical_fallbacks() {
+        let provider = crypto_provider();
+        let groups: Vec<_> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
+        for group in rustls::crypto::ring::DEFAULT_KX_GROUPS {
+            assert!(groups.contains(&group.name()));
+        }
     }
 }
