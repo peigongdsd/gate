@@ -78,7 +78,7 @@ let
         "Check Origin against the public origin. The default checks native OIDC WebSockets and methods other than GET, HEAD and OPTIONS. The explicit modes check every request and differ on missing Origin.";
     maxBodyBytes =
       opt types.ints.unsigned 0
-        "Maximum request body size in bytes. Zero disables the route limit.";
+        "Maximum HTTP request body size in bytes. Zero disables the route limit. WebSocket frames after an upgrade are excluded.";
     strictCookies = flag "Set Secure, HttpOnly and SameSite=Strict on cookies returned by the upstream.";
     passAuthorization = flag "Preserve the client's Authorization header on a protected route when the backend also authenticates requests.";
     dropRequestHeaders = list "Header names to remove before applying upstreamOrigin and requestHeaders.";

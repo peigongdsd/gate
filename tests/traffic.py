@@ -308,7 +308,7 @@ c.close()
 header_count = 'gate_upstream_response_header_duration_seconds_count{pool="app"}'
 before_upgrade = activity()[header_count]
 c, r = get(
-    "/ws",
+    "/ws?frames",
     {
         "Upgrade": "websocket",
         "Connection": "Upgrade",
@@ -317,8 +317,20 @@ c, r = get(
     },
 )
 assert r.status == 101 and r.fp.read(4) == bytes([0x81, 2]) + b"ok"
+# Four masked 26-byte binary messages total 128 wire bytes, over the HTTP limit.
+for _ in range(4):
+    c.send(b"\x82\x9a" + os.urandom(30))
+    assert r.fp.read(4) == b"\x81\x02ok"
 assert activity()[header_count] == before_upgrade + 1
+r.close()
 c.close()
+
+# Enabling WebSockets must preserve the HTTP body limit on this same route.
+for size, status in ((120, 200), (121, 413)):
+    with closing(http.client.HTTPSConnection("app.test", 9443, context=ctx, timeout=5)) as c:
+        c.request("POST", "/ws", body=b"x" * size)
+        assert c.getresponse().status == status
+
 c = http.client.HTTPConnection("app.test", 9443, timeout=5)
 c.request("GET", "/hello?q=2")
 r = c.getresponse()

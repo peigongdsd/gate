@@ -101,7 +101,7 @@ in
         };
         websocketIoTimeout = {
           default = "1h";
-          description = "Timeout for backend reads and writes on WebSocket requests.";
+          description = "Timeout for backend reads and writes on WebSocket requests. After a successful upgrade, the same timeout applies to client reads and writes.";
         };
       }
       {

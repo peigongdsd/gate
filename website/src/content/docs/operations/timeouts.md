@@ -28,7 +28,7 @@ site-wide defaults for its sibling fields (`connectTimeout`, `keepaliveTimeout`,
 | `connectTimeout` | `"5s"` | Upstream | Bounds both DNS `lookup_host` and TCP/TLS connection establishment. |
 | `ioTimeout` | `"1m"` | Upstream | Upstream `read_timeout` and `write_timeout` for normal HTTP requests. |
 | `keepaliveTimeout` | `"1m"` | Upstream | Idle timeout for pooled upstream keep-alive connections. |
-| `websocketIoTimeout` | `"1h"` | Upstream | Upstream `read_timeout` and `write_timeout` on upgraded WebSocket connections. |
+| `websocketIoTimeout` | `"1h"` | Upstream | Backend reads and writes on WebSocket requests, plus client reads and writes after a successful upgrade. |
 
 ## Fixed internal timeouts
 

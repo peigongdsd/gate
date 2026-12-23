@@ -304,6 +304,7 @@ in {
       };
       locations."/ws" = {
         access = "public";
+        maxBodyBytes = 120;
         proxyTo = "app";
         websocket = true;
       };

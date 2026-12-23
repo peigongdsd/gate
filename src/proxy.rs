@@ -389,6 +389,14 @@ fn needs_idle_cap(keepalive: Option<u64>, limit: u64) -> bool {
     keepalive.is_some_and(|seconds| seconds == 0 || seconds > limit)
 }
 
+fn apply_websocket_timeout(session: &mut Session, response: &ResponseHeader, timeout: Duration) {
+    // was_upgraded() becomes true only after Pingora writes the 101.
+    if session.is_upgrade(response) == Some(true) {
+        session.set_read_timeout(Some(timeout));
+        session.set_write_timeout(Some(timeout));
+    }
+}
+
 #[async_trait]
 impl ProxyHttp for Gateway {
     type CTX = Context;
@@ -421,7 +429,12 @@ impl ProxyHttp for Gateway {
             ctx.route().map_or("-", |r| r.path)
         )
     }
-    async fn logging(&self, session: &mut Session, _: Option<&pingora::Error>, ctx: &mut Context) {
+    async fn logging(
+        &self,
+        session: &mut Session,
+        error: Option<&pingora::Error>,
+        ctx: &mut Context,
+    ) {
         let status = session
             .response_written()
             .map(|h| h.status.as_u16())
@@ -432,18 +445,28 @@ impl ProxyHttp for Gateway {
         if !SITE.access_log {
             return;
         }
-        log::info!(target: "gate::access", "{} status={status}", self.request_summary(session,ctx));
+        let summary = self.request_summary(session, ctx);
+        if let Some(e) = error.filter(|_| ctx.ws && session.was_upgraded()) {
+            // The status records the handshake. Never log raw error context or frame data.
+            log::info!(target: "gate::access", "{summary} status={status} tunnel_error={} tunnel_source={}", e.reason_str(), e.source_str());
+        } else {
+            log::info!(target: "gate::access", "{summary} status={status}");
+        }
     }
     async fn request_filter(&self, s: &mut Session, ctx: &mut Context) -> Result<bool> {
         self.filter_request(s, ctx).await
     }
     async fn request_body_filter(
         &self,
-        _: &mut Session,
+        session: &mut Session,
         chunk: &mut Option<bytes::Bytes>,
         _: bool,
         ctx: &mut Context,
     ) -> Result<()> {
+        // Pingora routes tunnel bytes through this hook after switching protocols.
+        if session.was_upgraded() {
+            return Ok(());
+        }
         let Some(limit) = ctx.route().map(|r| r.max_body).filter(|&n| n != 0) else {
             return Ok(());
         };
@@ -642,6 +665,10 @@ impl ProxyHttp for Gateway {
         ctx: &mut Context,
     ) -> Result<()> {
         ctx.metrics.header(h.status.as_u16());
+        if ctx.ws {
+            let pool = ctx.pool.ok_or_else(invalid)?;
+            apply_websocket_timeout(s, h, SITE.pools[pool.0].timeout(true));
+        }
         advertise(s, h)?;
         let cookies: Vec<_> = h
             .headers
@@ -691,6 +718,29 @@ impl ProxyHttp for Gateway {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn downstream_timeout_changes_only_on_accepted_upgrade() {
+        use pingora::protocols::l4::stream::Stream;
+        use tokio::io::AsyncWriteExt;
+
+        let (server, mut client) = tokio::net::UnixStream::pair().unwrap();
+        let mut session = Session::new_h1(Box::new(Stream::from(server)));
+        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").await.unwrap();
+        session.read_request().await.unwrap();
+        let timeouts = |s: &Session| (s.get_read_timeout(), s.get_write_timeout());
+        let initial = timeouts(&session);
+        let timeout = Duration::from_secs(123);
+        let rejected = ResponseHeader::build(403, None).unwrap();
+        apply_websocket_timeout(&mut session, &rejected, timeout);
+        assert_eq!(timeouts(&session), initial);
+
+        let mut accepted = ResponseHeader::build(101, None).unwrap();
+        accepted.insert_header("Connection", "Upgrade").unwrap();
+        accepted.insert_header("Upgrade", "websocket").unwrap();
+        apply_websocket_timeout(&mut session, &accepted, timeout);
+        assert_eq!(timeouts(&session), (Some(timeout), Some(timeout)));
+    }
 
     #[test]
     fn idle_cap_only_shortens_reusable_connections() {

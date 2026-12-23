@@ -134,6 +134,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(bytes([0x81, 2]) + b"ok")
             self.wfile.flush()
             self.close_connection = True
+            if path.query == "frames":
+                self.connection.settimeout(5)
+                for _ in range(4):
+                    frame = self.rfile.read(32)
+                    assert len(frame) == 32 and frame[:2] == b"\x82\x9a"
+                    self.wfile.write(b"\x81\x02ok")
+                    self.wfile.flush()
         elif self.server.server_port == 8100 and path.path == "/events":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

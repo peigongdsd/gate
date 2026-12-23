@@ -275,7 +275,7 @@ string matching the pattern (\[1-9]\[0-9]{0,7})(\[smhd])
 
 ## services\.gate\.defaults\.upstream\.websocketIoTimeout
 
-Timeout for backend reads and writes on WebSocket requests\. Use a positive duration such as 30s, 5m, 1h or 1d\.
+Timeout for backend reads and writes on WebSocket requests\. After a successful upgrade, the same timeout applies to client reads and writes\. Use a positive duration such as 30s, 5m, 1h or 1d\.
 
 *Type:*
 string matching the pattern (\[1-9]\[0-9]{0,7})(\[smhd])
@@ -959,7 +959,7 @@ string
 
 ## services\.gate\.upstreams\.\<name>\.websocketIoTimeout
 
-Timeout for backend reads and writes on WebSocket requests\. Use a positive duration such as 30s, 5m, 1h or 1d\.
+Timeout for backend reads and writes on WebSocket requests\. After a successful upgrade, the same timeout applies to client reads and writes\. Use a positive duration such as 30s, 5m, 1h or 1d\.
 
 *Type:*
 string matching the pattern (\[1-9]\[0-9]{0,7})(\[smhd])
@@ -1207,7 +1207,7 @@ one of “prefix”, “exact”
 
 ## services\.gate\.virtualHosts\.\<name>\.locations\.\<name>\.maxBodyBytes
 
-Maximum request body size in bytes\. Zero disables the route limit\.
+Maximum HTTP request body size in bytes\. Zero disables the route limit\. WebSocket frames after an upgrade are excluded\.
 
 *Type:*
 unsigned integer, meaning >=0
@@ -1832,7 +1832,7 @@ non-empty string or (package or absolute path) convertible to it
 
 ## services\.gate\.virtualHosts\.\<name>\.patterns\.\*\.maxBodyBytes
 
-Maximum request body size in bytes\. Zero disables the route limit\.
+Maximum HTTP request body size in bytes\. Zero disables the route limit\. WebSocket frames after an upgrade are excluded\.
 
 *Type:*
 unsigned integer, meaning >=0

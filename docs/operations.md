@@ -94,7 +94,7 @@ Nix converts these values to seconds when it generates the site.
 | Upstream | `connectTimeout` | `"5s"` | DNS lookup and each connection attempt separately |
 | Upstream | `ioTimeout` | `"1m"` | Individual backend reads and writes |
 | Upstream | `keepaliveTimeout` | `"1m"` | Unused connections retained in the backend pool |
-| Upstream | `websocketIoTimeout` | `"1h"` | Backend reads and writes for WebSocket requests |
+| Upstream | `websocketIoTimeout` | `"1h"` | Backend I/O on WebSocket requests and client I/O after a successful upgrade |
 
 An active response can outlast the listener's idle timeout. For example,
 a two-hour download can use the default `ioTimeout` if each backend read
@@ -112,8 +112,10 @@ applies to **every route using that upstream**.
 
 If you raised the nginx limits only for WebSockets, start with just
 `websocket = true;` on the route. Gate uses `websocketIoTimeout` for
-WebSocket upgrade requests and `ioTimeout` for ordinary HTTP requests
-to the same URL. Server-sent events use the ordinary HTTP setting.
+backend I/O on WebSocket requests. After a successful upgrade, that timeout
+also applies to client reads and writes. WebSocket frames do not count
+toward `maxBodyBytes`. Ordinary HTTP requests to the same URL, including
+server-sent events, use `ioTimeout` for backend I/O.
 
 ### Migrating integer timeouts
 
