@@ -57,7 +57,30 @@ never re-enter routing.
   `rewrite.headers.set` to inject secrets declared on the target
   [upstream](/gate/reference/upstreams/#upstream-credentials). Credential
   injection requires a non-public access policy, and query credentials also
-  require an explicit `rewrite.query.pass` list.
+  require an explicit `rewrite.query.pass` list. Credentials cannot be
+  combined with literal or variable segments in the same value.
+- **Typed request variables:** `rewrite.query.set` and `rewrite.headers.set`
+  values also accept `{ variable = "<name>"; }` or a non-empty flat list
+  mixing literal strings and variable records, for example
+  `[ "Bearer " { variable = "request.method"; } ]`. Available names are
+  `client.ip`, `client.port`, `peer.ip`, `peer.port`, `request.method`,
+  `request.scheme`, `request.host`, `request.authority`, `request.port`,
+  `request.version`, `request.path`, `host.name`, `host.publicOrigin`, and
+  `listener.name`. Unknown names fail configuration validation. Strings are
+  always literal data: configured `"$CLIENT_IP"` and client-supplied
+  `$CLIENT_IP` are never expanded. Query values are percent-encoded once;
+  headers must resolve to a valid non-empty value. Values come from one
+  immutable snapshot of the original authorized request, resolve after
+  authorization, and are stored credential-free on the request context.
+  Prepared credentials are combined per attempt, so retries and connection
+  failover reuse the same resolved plan. Invalid header values (`400`), dynamic
+  header output over 32 KiB (`431`) or missing connection/protocol metadata
+  (`500`) are rejected without contacting the backend. A canonical unchanged
+  target is still reused, including with header-only edits. Once request-time
+  resolution binds references to that concrete plan, the existing rewrite
+  guarantees apply; correct selection of runtime values and their binding are
+  tested, while a universal refinement proof from symbolic declarations
+  through the resolver remains future work.
 
 ## Serving files
 

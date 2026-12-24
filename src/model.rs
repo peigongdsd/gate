@@ -124,16 +124,43 @@ impl ProxyPath {
     }
 }
 
+/// Typed request facts available to configured rewrite expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Variable {
+    ClientIp,
+    ClientPort,
+    PeerIp,
+    PeerPort,
+    RequestMethod,
+    RequestScheme,
+    RequestHost,
+    RequestAuthority,
+    RequestPort,
+    RequestVersion,
+    RequestPath,
+    HostName,
+    HostPublicOrigin,
+    ListenerName,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Segment {
+    Literal(Text),
+    Variable(Variable),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Value {
     Literal(Text),
     Credential(CredentialId),
+    Template(&'static [Segment]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderValueSpec {
     Literal(Text),
     Credential { id: CredentialId, prefix: Text },
+    Template(&'static [Segment]),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

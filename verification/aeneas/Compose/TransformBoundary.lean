@@ -576,9 +576,10 @@ theorem proxy_step_eq
         obtain ⟨v, rfl, hbytes⟩ := hfin
         simp only [ha, hbytes]
 
-/-- Look up the optional compiled proxy rewrite specification for `(host, route)`
-    in the `ROUTE_REWRITES` table parsed by `TransformText.read`. -/
-def lookupRewrite (table : RewriteTable) (host route : Nat) : Option ProxyRouteSpec := do
+/-- Look up the optional symbolic proxy rewrite row for `(host, route)` in the
+    `ROUTE_REWRITES` table parsed by `TransformText.read`. Public request values
+    are supplied separately through `resolveSymbolicProxyRoute`. -/
+def lookupRewrite (table : RewriteTable) (host route : Nat) : Option SymbolicProxyRouteSpec := do
   let row ← table[host]?
   let cell ← row[route]?
   cell
@@ -622,7 +623,8 @@ theorem routing_auth_non_interference
     2. Non-permit outcomes (`invalidPath`, `miss`, `invalidCaptures`, `blocked`,
        `refused`) never enter transformation.
     3. Permitted non-proxy routes (`lookupRewrite = none`) stay local actions.
-    4. Permitted proxy routes (`lookupRewrite = some proxySpec`) resolve
+    4. Permitted proxy routes (`lookupRewrite = some row` plus
+       `resolveSymbolicProxyRoute values row = some proxySpec`) resolve
        credentials strictly from `creds proxySpec.pool`, execute the extracted
        Rust kernels (`percent_encode_component`, `retain_query`, `assemble_target`
        via `ExtractedProxyStep`), and agree identically with Tier-0
@@ -644,16 +646,18 @@ theorem daemon_transform_sound
         (∀ v, canonRes = some v → v.val.length ≤ Usize.max / 2) →
         runDaemon f j.val (SessionInput.encode ctx size) canonRes =
           some (decidePath (meaning h.nix ok j) ctx (toBytes raw.val)) ∧
-        (∀ (table : RewriteTable) (creds : PoolCreds)
+        (∀ (table : RewriteTable) (creds : PoolCreds) (values : PublicValues)
            (expandPath : Fin (routeCount (project c) j) → Path.Bytes → Spec.Spans → Option Path.Bytes)
            (rawQuery : Option Path.Bytes) (sanitized : List (Path.Bytes × Path.Bytes))
            (i : Fin (routeCount (project c) j)) (spans : Spec.Spans)
-           (outVec : alloc.vec.Vec U8) (proxySpec : ProxyRouteSpec)
+           (outVec : alloc.vec.Vec U8) (row : SymbolicProxyRouteSpec)
+           (proxySpec : ProxyRouteSpec)
            (plan : RewritePlan) (newPath : Path.Bytes) (execRes : ProxyOutcome),
            canonRes = some outVec →
            decidePath (meaning h.nix ok j) ctx (toBytes raw.val) = .permit i () spans →
            TransformText.read f.site = some table →
-           lookupRewrite table j.val i.val = some proxySpec →
+           lookupRewrite table j.val i.val = some row →
+           resolveSymbolicProxyRoute values row = some proxySpec →
            resolveProxyRoute creds proxySpec = some (proxySpec.pool, plan) →
            AssignedPackedOk proxySpec.rewrite.query →
            plan.query.wellFormed →
@@ -676,8 +680,8 @@ theorem daemon_transform_sound
   refine ⟨ok, fun j ctx size raw canonRes hcanon hroom => ?_⟩
   have hrun := hreq j ctx size raw canonRes hcanon hroom
   refine ⟨hrun, ?_⟩
-  intro table creds expandPath rawQuery sanitized i spans outVec proxySpec plan newPath execRes
-    _hcv _hdec _htable _hlook hres hpack hqwf hhwf hexp hstep
+  intro table creds values expandPath rawQuery sanitized i spans outVec row proxySpec plan newPath execRes
+    _hcv _hdec _htable _hlook _hresolve hres hpack hqwf hhwf hexp hstep
   have heq := proxy_step_eq creds proxySpec plan newPath rawQuery sanitized execRes
     hres hpack hqwf hstep
   refine ⟨heq, ?_⟩

@@ -515,3 +515,201 @@ assert after_metrics[fresh_checkouts] == before_metrics[fresh_checkouts] + 1, (
     before_metrics[fresh_checkouts],
     after_metrics[fresh_checkouts],
 )
+
+# Combined typed request variable case across HTTP/1.1, HTTP/2 and HTTP/3.
+curl_base = ["curl", "--cacert", "/run/fixture/ca.pem", "-sS", "--max-time", "10"]
+protocols = [
+    ("--http1.1", "1.1", "HTTP/1.1"),
+    ("--http2", "2", "HTTP/2"),
+    ("--http3-only", "3", "HTTP/3"),
+]
+before_vars = inspect_hit_count()
+for flag, short, label in protocols:
+    for route, expected_auth, expected_suffix in [
+        (
+            "vars-alpha",
+            "Bearer alpha-tok&1=2",
+            "api_key=alpha-tok%261%3D2&literal=keep-%24CLIENT_IP&source=127.0.0.1",
+        ),
+        (
+            "vars-beta",
+            "Token beta-tok",
+            "api_key=beta-tok&source=127.0.0.1",
+        ),
+    ]:
+        reply = subprocess.check_output(
+            curl_base
+            + [
+                flag,
+                "-H",
+                "Cookie: fixture-session=valid",
+                "-w",
+                "\n%{http_version} %{response_code}",
+                f"https://legacy.test:9443/{route}?q=$CLIENT_IP",
+            ]
+        )
+        body, result = reply.rsplit(b"\n", 1)
+        assert result == f"{short} 200".encode(), (flag, route, result)
+        seen = json.loads(body)
+        assert (
+            seen["path"] == f"/inspect/{route}?q=$CLIENT_IP&{expected_suffix}"
+        ), (flag, route, seen["path"])
+        headers = seen["headers"]
+        assert headers["authorization"] == [expected_auth], (flag, route, headers)
+        assert headers["x-client-ip"] == ["127.0.0.1"], (flag, route, headers)
+        if route == "vars-alpha":
+            assert headers["x-peer-ip"] == ["127.0.0.1"], (flag, headers)
+            assert (
+                headers["x-client-port"] == headers["x-peer-port"]
+                and headers["x-client-port"][0].isdigit()
+            ), (flag, headers)
+            assert headers["x-request-method"] == ["GET"], (flag, headers)
+            assert headers["x-request-version"] == [label], (flag, headers)
+            assert headers["x-host-name"] == ["legacy.test"], (flag, headers)
+            assert headers["x-public-origin"] == ["https://legacy.test:9443"], (
+                flag,
+                headers,
+            )
+            assert headers["x-listener"] == ["edge"], (flag, headers)
+            assert headers["x-request-port"] == ["9443"], (flag, headers)
+            assert headers["x-request-host"] == ["legacy.test"], (flag, headers)
+            assert headers["x-original-url"] == ["https://legacy.test:9443/vars-alpha"], (
+                flag,
+                headers,
+            )
+            assert headers["x-literal-header"] == [
+                "pre-$CLIENT_IP-legacy.test"
+            ], (flag, headers)
+assert inspect_hit_count() == before_vars + 6, (
+    before_vars,
+    inspect_hit_count(),
+)
+
+# Denial and invalid request-derived headers must not reach the backend.
+before_denied = inspect_hit_count()
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "https://legacy.test:9443/vars-alpha?q=hi",
+    ],
+    text=True,
+)
+assert reply == "401", reply
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "-H",
+        "Cookie: fixture-session=valid",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "https://legacy.test:9443/tx-invalid",
+    ],
+    text=True,
+)
+assert reply == "400", reply
+assert inspect_hit_count() == before_denied, (before_denied, inspect_hit_count())
+
+# IPv6 client and peer metadata use plain IP text without brackets.
+before_v6 = inspect_hit_count()
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "--resolve",
+        "legacy.test:9443:[::1]",
+        "-H",
+        "Cookie: fixture-session=valid",
+        "-w",
+        "\n%{http_version} %{response_code}",
+        "https://legacy.test:9443/vars-alpha?q=$CLIENT_IP",
+    ]
+)
+body, result = reply.rsplit(b"\n", 1)
+assert result == b"1.1 200", result
+seen = json.loads(body)
+assert (
+    seen["path"]
+    == "/inspect/vars-alpha?q=$CLIENT_IP&api_key=alpha-tok%261%3D2&literal=keep-%24CLIENT_IP&source=%3A%3A1"
+), seen["path"]
+assert seen["headers"]["x-client-ip"] == ["::1"], seen["headers"]
+assert seen["headers"]["x-peer-ip"] == ["::1"], seen["headers"]
+assert inspect_hit_count() == before_v6 + 1, (before_v6, inspect_hit_count())
+
+# Dynamic target and header output limit failures are local and hit-free.
+before_limits = inspect_hit_count()
+long_path = "a" * 9000
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "https://app.test:9443/inspect/tx-dyn-long/" + long_path,
+    ],
+    text=True,
+)
+assert reply == "414", reply
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "https://app.test:9443/tx-dyn-header/" + ("b" * 8500),
+    ],
+    text=True,
+)
+assert reply == "431", reply
+assert inspect_hit_count() == before_limits, (before_limits, inspect_hit_count())
+
+# Failover resolves variables and applies each edit once on the successful attempt.
+before_vars_failover = inspect_hit_count()
+before_vars_metrics = activity()
+reply = subprocess.check_output(
+    curl_base
+    + [
+        "--http1.1",
+        "-w",
+        "\n%{http_version} %{response_code}",
+        "https://app.test:9443/vars-failover?k=1",
+    ]
+)
+body, result = reply.rsplit(b"\n", 1)
+assert result == b"1.1 200", result
+seen = json.loads(body)
+assert (
+    seen["path"] == "/inspect/vars/vars-failover?k=1&source=127.0.0.1"
+), seen["path"]
+assert seen["headers"]["x-original-url"] == [
+    "https://app.test:9443/vars-failover"
+], seen["headers"]
+assert seen["headers"]["x-literal-header"] == [
+    "pre-$CLIENT_IP-app.test"
+], seen["headers"]
+assert inspect_hit_count() == before_vars_failover + 1, (
+    before_vars_failover,
+    inspect_hit_count(),
+)
+after_vars_metrics = activity()
+vars_connect = 'gate_upstream_connect_duration_seconds_count{pool="vars-failover"}'
+vars_checkouts = (
+    'gate_upstream_checkouts_total{pool="vars-failover",kind="fresh"}'
+)
+assert after_vars_metrics.get(vars_connect, 0) == before_vars_metrics.get(
+    vars_connect, 0
+) + 2, (before_vars_metrics.get(vars_connect, 0), after_vars_metrics.get(vars_connect, 0))
+assert after_vars_metrics.get(vars_checkouts, 0) == before_vars_metrics.get(
+    vars_checkouts, 0
+) + 1, (before_vars_metrics.get(vars_checkouts, 0), after_vars_metrics.get(vars_checkouts, 0))

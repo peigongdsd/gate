@@ -43,7 +43,10 @@
             module = self.nixosModules.gate;
           }).driver;
           # Universal Lean proof studies outside the default flake check set.
-          decision-contract = import ./verification/study.nix { inherit pkgs; };
+          decision-contract = import ./verification/study.nix {
+            inherit pkgs;
+            module = self.nixosModules.gate;
+          };
           tdfa-theory = import ./verification/study.nix { inherit pkgs; tagged = true; };
           default = self.packages.${system}.gate;
         }

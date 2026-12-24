@@ -1474,10 +1474,10 @@ list of string
 
 ## services\.gate\.virtualHosts\.\<name>\.locations\.\<name>\.rewrite\.headers\.set
 
-Headers to set on the upstream request\. Values may be non-empty strings or ` { credential = "name"; prefix = "..."; } `\. ` Authorization ` requires a credential; ` Cookie ` is remove-only\.
+Headers to set on the upstream request\. Values may be non-empty strings, ` { variable = "name"; } `, ` { credential = "name"; prefix = "..."; } `, or a nonempty flat list of literal and variable segments\. ` Authorization ` requires a credential; ` Cookie ` is remove-only\.
 
 *Type:*
-attribute set of (string or (submodule))
+attribute set of (string or (submodule) or list of (string or (submodule)))
 
 *Default:*
 
@@ -1552,10 +1552,10 @@ list of string
 
 ## services\.gate\.virtualHosts\.\<name>\.locations\.\<name>\.rewrite\.query\.set
 
-Query parameters to assign in sorted key order with RFC 3986 percent-encoding\. Values may be strings or ` { credential = "name"; } ` on protected routes with explicit ` pass `\.
+Query parameters to assign in sorted key order with RFC 3986 percent-encoding\. Values may be strings, ` { variable = "name"; } `, ` { credential = "name"; } ` on protected routes with explicit ` pass `, or a nonempty flat list of literal and variable segments\.
 
 *Type:*
-attribute set of (string or (submodule))
+attribute set of (string or (submodule) or list of (string or (submodule)))
 
 *Default:*
 
@@ -2015,10 +2015,10 @@ list of string
 
 ## services\.gate\.virtualHosts\.\<name>\.patterns\.\*\.rewrite\.headers\.set
 
-Headers to set on the upstream request\. Values may be non-empty strings or ` { credential = "name"; prefix = "..."; } `\. ` Authorization ` requires a credential; ` Cookie ` is remove-only\.
+Headers to set on the upstream request\. Values may be non-empty strings, ` { variable = "name"; } `, ` { credential = "name"; prefix = "..."; } `, or a nonempty flat list of literal and variable segments\. ` Authorization ` requires a credential; ` Cookie ` is remove-only\.
 
 *Type:*
-attribute set of (string or (submodule))
+attribute set of (string or (submodule) or list of (string or (submodule)))
 
 *Default:*
 
@@ -2093,10 +2093,10 @@ list of string
 
 ## services\.gate\.virtualHosts\.\<name>\.patterns\.\*\.rewrite\.query\.set
 
-Query parameters to assign in sorted key order with RFC 3986 percent-encoding\. Values may be strings or ` { credential = "name"; } ` on protected routes with explicit ` pass `\.
+Query parameters to assign in sorted key order with RFC 3986 percent-encoding\. Values may be strings, ` { variable = "name"; } `, ` { credential = "name"; } ` on protected routes with explicit ` pass `, or a nonempty flat list of literal and variable segments\.
 
 *Type:*
-attribute set of (string or (submodule))
+attribute set of (string or (submodule) or list of (string or (submodule)))
 
 *Default:*
 

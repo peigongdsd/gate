@@ -172,6 +172,26 @@ fn plan_target(
     plan_target_base(rewrite, target.query(), caps, suffix_len)
 }
 
+/// Remaining encoded bytes available to mixed-query values after the path,
+/// retained query, separators and fixed suffix parts are charged.
+fn dynamic_query_limit(prepared: &prepared::PreparedRoute, base: &TargetBase) -> Option<usize> {
+    match &prepared.query {
+        prepared::PreparedQuery::Mixed(_) => {
+            let TargetBase::Edited { path, retained } = base else {
+                return Some(MAX_TARGET_BYTES);
+            };
+            let fixed = transform::checked_target_len(
+                path.len(),
+                retained.len(),
+                prepared.query_fixed_len(),
+                MAX_TARGET_BYTES,
+            )?;
+            Some(MAX_TARGET_BYTES - fixed)
+        }
+        prepared::PreparedQuery::Static(_) => Some(MAX_TARGET_BYTES),
+    }
+}
+
 fn plan_target_base(
     rewrite: &Rewrite,
     raw_query: Option<RawQuery<'_>>,
@@ -600,6 +620,7 @@ impl Gateway {
         } = routed;
         let BoundRequest {
             id: host_id,
+            host,
             ref target,
             ref authority,
             port,
@@ -626,14 +647,77 @@ impl Gateway {
             Action::Return(status) => return reply(s, *status, r.res_headers, "").await,
             Action::Proxy { pool, rewrite } => (*pool, rewrite),
         };
-        let suffix_len = ctx
+        let route_id = ctx
             .route
-            .and_then(|rid| self.rules.rewrites.route(host_id, rid))
-            .map_or(0, |p| p.query_suffix.len());
-        let base = match plan_target(rewrite, target, &caps, suffix_len) {
-            Ok(base) => base,
-            Err(status) => return reply(s, status, &[], "").await,
+            .ok_or_else(|| pingora::Error::new(ErrorType::InternalError))?;
+        let prepared = self
+            .rules
+            .rewrites
+            .route(host_id, route_id)
+            .ok_or_else(|| pingora::Error::new(ErrorType::InternalError))?;
+        let planned_base = if prepared.has_dynamic_query() {
+            match plan_target(rewrite, target, &caps, 0) {
+                Ok(base) => Some(base),
+                Err(status) => return reply(s, status, &[], "").await,
+            }
+        } else {
+            None
         };
+        let query_limit = match &planned_base {
+            Some(base) => match dynamic_query_limit(prepared, base) {
+                Some(limit) => limit,
+                None => return reply(s, 414, &[], "").await,
+            },
+            None => MAX_TARGET_BYTES,
+        };
+        let resolved = if prepared.has_dynamic() {
+            let outcome = {
+                let req = s.req_header();
+                let path: &str = target.path();
+                let snapshot = variables::Snapshot {
+                    peer: self.peer_socket(s),
+                    method: req.method.as_str(),
+                    scheme: if self.listener.https { "https" } else { "http" },
+                    authority,
+                    port,
+                    version: variables::version_label(req.version),
+                    path,
+                    host_name: host.name,
+                    host_origin: host.origin,
+                    listener_name: self.listener.name,
+                };
+                prepared.resolve_dynamic(&snapshot, query_limit)
+            };
+            match outcome {
+                Ok(values) => values,
+                Err(error) => return reply(s, error.status(), &[], "").await,
+            }
+        } else {
+            None
+        };
+        let suffix_len = prepared.query_suffix_len(resolved.as_ref().map(|v| v.query.as_slice()));
+        let base = match planned_base {
+            Some(base) => {
+                if let TargetBase::Edited { path, retained } = &base {
+                    if transform::checked_target_len(
+                        path.len(),
+                        retained.len(),
+                        suffix_len,
+                        MAX_TARGET_BYTES,
+                    )
+                    .is_none()
+                    {
+                        return reply(s, 414, &[], "").await;
+                    }
+                }
+                base
+            }
+            None => match plan_target(rewrite, target, &caps, suffix_len) {
+                Ok(base) => base,
+                Err(status) => return reply(s, status, &[], "").await,
+            },
+        };
+        ctx.dynamic = resolved;
         ctx.target = Some(base);
         ctx.authority = authority.to_string();
         ctx.port = port;
@@ -868,5 +952,79 @@ mod tests {
             plan_target_base(&mode3, Some(RawQuery(&huge_q)), &Captures::literal("/p"), 7,).err(),
             Some(414)
         );
+    }
+
+    #[test]
+    fn dynamic_query_budget_includes_path_retained_query_and_separators() {
+        use crate::proxy::prepared::{PreparedQuery, PreparedRoute, QueryPart};
+        use crate::proxy::variables::{ResolveError, Snapshot};
+
+        // "/p" (2) + "?" (1) + "q=12345678" (10) + "&" (1) + "a=&b=" (5)
+        // leaves 16,365 bytes for the two encoded dynamic values.
+        const FILL: usize = 12_365;
+        const REPEATS: usize = 1_000;
+        let uri: Uri = "/p?q=12345678".parse().unwrap();
+        let target = RequestTarget::from_uri(&uri).unwrap();
+        let path: &str = target.path();
+        let caps = Captures::literal(path);
+        let rewrite = Rewrite {
+            query: QueryPlan::Edit {
+                selection: Selection::Only("q"),
+                set: &[],
+                assigned_packed: "a&b",
+            },
+            ..Rewrite::IDENTITY
+        };
+        let base = plan_target(&rewrite, &target, &caps, 0).unwrap();
+        let route = |fill_len: usize| {
+            let fill: &'static str = Box::leak("x".repeat(fill_len).into_boxed_str());
+            let slot0: &'static [Segment] =
+                Box::leak(vec![Segment::Literal(fill)].into_boxed_slice());
+            let repeated = vec![Segment::Variable(Variable::RequestPath); REPEATS];
+            let slot1: &'static [Segment] = Box::leak(repeated.into_boxed_slice());
+            PreparedRoute {
+                query: PreparedQuery::Mixed(vec![
+                    QueryPart::Dynamic { key: "a", slot: 0 },
+                    QueryPart::Dynamic { key: "b", slot: 1 },
+                ]),
+                query_slots: vec![slot0, slot1],
+                remove: Vec::new(),
+                set: Vec::new(),
+                header_slots: Vec::new(),
+                origin: None,
+            }
+        };
+        let authority: Authority = "app.test".parse().unwrap();
+        let snapshot = Snapshot {
+            peer: None,
+            method: "GET",
+            scheme: "https",
+            authority: &authority,
+            port: 443,
+            version: Some("HTTP/1.1"),
+            path,
+            host_name: "app.test",
+            host_origin: "https://app.test",
+            listener_name: "edge",
+        };
+
+        let exact = route(FILL);
+        assert_eq!(dynamic_query_limit(&exact, &base), Some(16_365));
+        let dynamic = exact.resolve_dynamic(&snapshot, 16_365).unwrap().unwrap();
+        assert_eq!(dynamic.query[0].len(), FILL);
+        // RequestPath "/p" encodes '/' as %2F, so each repeated segment is 4 bytes.
+        assert_eq!(dynamic.query[1].len(), 4 * REPEATS);
+        let mut suffix = Vec::new();
+        assert!(exact.assemble_query_suffix(Some(&dynamic.query), &mut suffix));
+        let base = plan_target(&rewrite, &target, &caps, suffix.len()).unwrap();
+        let upstream = assemble_upstream_uri(&base, &suffix).unwrap();
+        assert_eq!(upstream.to_string().len(), MAX_TARGET_BYTES);
+
+        let over = route(FILL + 1);
+        assert_eq!(
+            over.resolve_dynamic(&snapshot, 16_365).err(),
+            Some(ResolveError::TargetTooLong)
+        );
+        assert_eq!(ResolveError::TargetTooLong.status(), 414);
     }
 }

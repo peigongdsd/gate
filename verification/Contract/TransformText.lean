@@ -73,7 +73,127 @@ structure ProxyRouteSpec where
   rewrite : RewriteSpec
   deriving DecidableEq, BEq, Repr
 
-abbrev RewriteTable := List (List (Option ProxyRouteSpec))
+inductive VariableSpec where
+  | clientIp | clientPort | peerIp | peerPort
+  | requestMethod | requestScheme | requestHost | requestAuthority
+  | requestPort | requestVersion | requestPath
+  | hostName | hostPublicOrigin | listenerName
+  deriving DecidableEq, BEq, Repr
+
+inductive SegmentSpec where
+  | literal (v : String)
+  | var (v : VariableSpec)
+  deriving DecidableEq, BEq, Repr
+
+inductive SymbolicValueSpec where
+  | literal (v : String)
+  | credential (id : Nat)
+  | template (segments : List SegmentSpec)
+  deriving DecidableEq, BEq, Repr
+
+inductive SymbolicHeaderValueSpec where
+  | literal (v : String)
+  | credential (id : Nat) (prefix_ : String)
+  | template (segments : List SegmentSpec)
+  deriving DecidableEq, BEq, Repr
+
+structure SymbolicQueryAssignSpec where
+  key : String
+  value : SymbolicValueSpec
+  deriving DecidableEq, BEq, Repr
+
+inductive SymbolicQueryPlanSpec where
+  | preserve
+  | edit (selection : SelectionSpec) (set : List SymbolicQueryAssignSpec) (assignedPacked : String)
+  deriving DecidableEq, BEq, Repr
+
+structure SymbolicHeaderAssignSpec where
+  name : String
+  value : SymbolicHeaderValueSpec
+  deriving DecidableEq, BEq, Repr
+
+structure SymbolicHeaderPlanSpec where
+  remove : List String
+  set : List SymbolicHeaderAssignSpec
+  origin : Option String
+  deriving DecidableEq, BEq, Repr
+
+structure SymbolicRewriteSpec where
+  path : ProxyPathSpec
+  query : SymbolicQueryPlanSpec
+  headers : SymbolicHeaderPlanSpec
+  deriving DecidableEq, BEq, Repr
+
+structure SymbolicProxyRouteSpec where
+  pool : Nat
+  rewrite : SymbolicRewriteSpec
+  deriving DecidableEq, BEq, Repr
+
+abbrev RewriteTable := List (List (Option SymbolicProxyRouteSpec))
+
+/-- Public request values supplied to resolve a symbolic row into the existing
+    concrete row. The runtime adapter is trusted to supply values for exactly
+    the variables the row declares. -/
+abbrev PublicValues := VariableSpec → Option String
+
+def resolveSegment (values : PublicValues) : SegmentSpec → Option String
+  | .literal v => some v
+  | .var v => values v
+
+def resolveTemplate (values : PublicValues) (segments : List SegmentSpec) : Option String := do
+  let parts ← segments.mapM (resolveSegment values)
+  return String.join parts
+
+def resolveSymbolicValue (values : PublicValues) : SymbolicValueSpec → Option ValueSpec
+  | .literal v => some (.literal v)
+  | .credential id => some (.credential id)
+  | .template segments => do
+    let v ← resolveTemplate values segments
+    return .literal v
+
+def resolveSymbolicHeaderValue (values : PublicValues) :
+    SymbolicHeaderValueSpec → Option HeaderValueSpec
+  | .literal v => some (.literal v)
+  | .credential id pre => some (.credential id pre)
+  | .template segments => do
+    let v ← resolveTemplate values segments
+    return .literal v
+
+def resolveSymbolicQueryAssign (values : PublicValues) (a : SymbolicQueryAssignSpec) :
+    Option QueryAssignSpec := do
+  let v ← resolveSymbolicValue values a.value
+  return ⟨a.key, v⟩
+
+def resolveSymbolicQueryPlan (values : PublicValues) :
+    SymbolicQueryPlanSpec → Option QueryPlanSpec
+  | .preserve => some .preserve
+  | .edit sel set packed => do
+    let set' ← set.mapM (resolveSymbolicQueryAssign values)
+    return .edit sel set' packed
+
+def resolveSymbolicHeaderAssign (values : PublicValues) (a : SymbolicHeaderAssignSpec) :
+    Option HeaderAssignSpec := do
+  let v ← resolveSymbolicHeaderValue values a.value
+  return ⟨a.name, v⟩
+
+def resolveSymbolicHeaderPlan (values : PublicValues) :
+    SymbolicHeaderPlanSpec → Option HeaderPlanSpec := fun h => do
+  let set' ← h.set.mapM (resolveSymbolicHeaderAssign values)
+  return ⟨h.remove, set', h.origin⟩
+
+def resolveSymbolicRewrite (values : PublicValues) (r : SymbolicRewriteSpec) :
+    Option RewriteSpec := do
+  let q ← resolveSymbolicQueryPlan values r.query
+  let h ← resolveSymbolicHeaderPlan values r.headers
+  return ⟨r.path, q, h⟩
+
+/-- Resolve references in a decoded `ROUTE_REWRITES` row to the existing
+    concrete `ProxyRouteSpec`, keeping pool, path action, selection, assignment
+    keys/order and credential IDs intact. -/
+def resolveSymbolicProxyRoute (values : PublicValues) (s : SymbolicProxyRouteSpec) :
+    Option ProxyRouteSpec := do
+  let rw ← resolveSymbolicRewrite values s.rewrite
+  return ⟨s.pool, rw⟩
 
 def ProxyPathSpec.isEdited : ProxyPathSpec → Bool
   | .preserve => false
@@ -133,28 +253,74 @@ def readProxyPath : Reader ProxyPathSpec := fun xs =>
       let (tmpl, ')' :: rest) ← quoted ys | none
       return (.rewrite tmpl, rest)
 
-def readValue : Reader ValueSpec := fun xs =>
+def readVariable : Reader VariableSpec := fun xs => do
+  let ys ← eat "Variable::" xs
+  match ys with
+  | 'C'::'l'::'i'::'e'::'n'::'t'::'I'::'p'::rest => some (.clientIp, rest)
+  | 'C'::'l'::'i'::'e'::'n'::'t'::'P'::'o'::'r'::'t'::rest => some (.clientPort, rest)
+  | 'P'::'e'::'e'::'r'::'I'::'p'::rest => some (.peerIp, rest)
+  | 'P'::'e'::'e'::'r'::'P'::'o'::'r'::'t'::rest => some (.peerPort, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'M'::'e'::'t'::'h'::'o'::'d'::rest => some (.requestMethod, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'S'::'c'::'h'::'e'::'m'::'e'::rest => some (.requestScheme, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'H'::'o'::'s'::'t'::rest => some (.requestHost, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'A'::'u'::'t'::'h'::'o'::'r'::'i'::'t'::'y'::rest => some (.requestAuthority, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'P'::'o'::'r'::'t'::rest => some (.requestPort, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'V'::'e'::'r'::'s'::'i'::'o'::'n'::rest => some (.requestVersion, rest)
+  | 'R'::'e'::'q'::'u'::'e'::'s'::'t'::'P'::'a'::'t'::'h'::rest => some (.requestPath, rest)
+  | 'H'::'o'::'s'::'t'::'N'::'a'::'m'::'e'::rest => some (.hostName, rest)
+  | 'H'::'o'::'s'::'t'::'P'::'u'::'b'::'l'::'i'::'c'::'O'::'r'::'i'::'g'::'i'::'n'::rest => some (.hostPublicOrigin, rest)
+  | 'L'::'i'::'s'::'t'::'e'::'n'::'e'::'r'::'N'::'a'::'m'::'e'::rest => some (.listenerName, rest)
+  | _ => none
+
+def readSegment : Reader SegmentSpec := fun xs =>
+  match eat "Segment::Literal(" xs with
+  | some ys => do
+    let (v, ')' :: rest) ← quoted ys | none
+    return (.literal v, rest)
+  | none => do
+    let ys ← eat "Segment::Variable(" xs
+    let (v, ys) ← readVariable ys
+    let rest ← eat ")" ys
+    return (.var v, rest)
+
+def readSegments : Reader (List SegmentSpec) := fun xs => do
+  let ys ← eat "&[" xs
+  sepList readSegment (ys.length + 1) ys
+
+def readValue : Reader SymbolicValueSpec := fun xs =>
   match eat "Value::Literal(" xs with
   | some ys => do
     let (v, ')' :: rest) ← quoted ys | none
     return (.literal v, rest)
-  | none => do
-    let ys ← eat "Value::Credential(CredentialId(" xs
-    let (id, ')' :: ')' :: rest) ← number 10 ys | none
-    return (.credential id, rest)
+  | none =>
+    match eat "Value::Credential(CredentialId(" xs with
+    | some ys => do
+      let (id, ')' :: ')' :: rest) ← number 10 ys | none
+      return (.credential id, rest)
+    | none => do
+      let ys ← eat "Value::Template(" xs
+      let (segments, ys) ← readSegments ys
+      let rest ← eat ")" ys
+      return (.template segments, rest)
 
-def readHeaderValue : Reader HeaderValueSpec := fun xs =>
+def readHeaderValue : Reader SymbolicHeaderValueSpec := fun xs =>
   match eat "HeaderValueSpec::Literal(" xs with
   | some ys => do
     let (v, ')' :: rest) ← quoted ys | none
     return (.literal v, rest)
-  | none => do
-    let ys ← eat "HeaderValueSpec::Credential { id: CredentialId(" xs
-    let (id, ys) ← number 10 ys
-    let ys ← eat "), prefix: " ys
-    let (pre, ys) ← quoted ys
-    let rest ← eat " }" ys
-    return (.credential id pre, rest)
+  | none =>
+    match eat "HeaderValueSpec::Credential { id: CredentialId(" xs with
+    | some ys => do
+      let (id, ys) ← number 10 ys
+      let ys ← eat "), prefix: " ys
+      let (pre, ys) ← quoted ys
+      let rest ← eat " }" ys
+      return (.credential id pre, rest)
+    | none => do
+      let ys ← eat "HeaderValueSpec::Template(" xs
+      let (segments, ys) ← readSegments ys
+      let rest ← eat ")" ys
+      return (.template segments, rest)
 
 def readSelection : Reader SelectionSpec := fun xs =>
   match eat "Selection::All" xs with
@@ -169,7 +335,7 @@ def readSelection : Reader SelectionSpec := fun xs =>
       let (packed, ')' :: rest) ← quoted ys | none
       return (.except packed, rest)
 
-def readQueryAssign : Reader QueryAssignSpec := fun xs => do
+def readQueryAssign : Reader SymbolicQueryAssignSpec := fun xs => do
   let ys ← eat "QueryAssignment { key: " xs
   let (k, ys) ← quoted ys
   let ys ← eat ", value: " ys
@@ -177,7 +343,7 @@ def readQueryAssign : Reader QueryAssignSpec := fun xs => do
   let rest ← eat " }" ys
   return (⟨k, v⟩, rest)
 
-def readQueryPlan : Reader QueryPlanSpec := fun xs =>
+def readQueryPlan : Reader SymbolicQueryPlanSpec := fun xs =>
   match eat "QueryPlan::Preserve" xs with
   | some rest => some (.preserve, rest)
   | none => do
@@ -190,7 +356,7 @@ def readQueryPlan : Reader QueryPlanSpec := fun xs =>
     let rest ← eat " }" ys
     return (.edit sel set packed, rest)
 
-def readHeaderAssign : Reader HeaderAssignSpec := fun xs => do
+def readHeaderAssign : Reader SymbolicHeaderAssignSpec := fun xs => do
   let ys ← eat "HeaderAssignment { name: " xs
   let (n, ys) ← quoted ys
   let ys ← eat ", value: " ys
@@ -206,7 +372,7 @@ def readOptString : Reader (Option String) := fun xs =>
     let (s, ')' :: rest) ← quoted ys | none
     return (some s, rest)
 
-def readHeaderPlan : Reader HeaderPlanSpec := fun xs => do
+def readHeaderPlan : Reader SymbolicHeaderPlanSpec := fun xs => do
   let ys ← eat "HeaderPlan { remove: &[" xs
   let (rem, ys) ← sepList quoted (ys.length + 1) ys
   let ys ← eat ", set: &[" ys
@@ -216,7 +382,7 @@ def readHeaderPlan : Reader HeaderPlanSpec := fun xs => do
   let rest ← eat " }" ys
   return (⟨rem, set, orig⟩, rest)
 
-def readRewrite : Reader RewriteSpec := fun xs => do
+def readRewrite : Reader SymbolicRewriteSpec := fun xs => do
   let ys ← eat "Rewrite { path: " xs
   let (p, ys) ← readProxyPath ys
   let ys ← eat ", query: " ys
@@ -226,7 +392,7 @@ def readRewrite : Reader RewriteSpec := fun xs => do
   let rest ← eat " }" ys
   return (⟨p, q, h⟩, rest)
 
-def readProxyRoute : Reader (Option ProxyRouteSpec) := fun xs =>
+def readProxyRoute : Reader (Option SymbolicProxyRouteSpec) := fun xs =>
   match eat "None" xs with
   | some rest => some (none, rest)
   | none => do
@@ -237,7 +403,7 @@ def readProxyRoute : Reader (Option ProxyRouteSpec) := fun xs =>
     let rest ← eat " })" ys
     return (some ⟨pool, rw⟩, rest)
 
-def readHostRewrites : Reader (List (Option ProxyRouteSpec)) := fun xs => do
+def readHostRewrites : Reader (List (Option SymbolicProxyRouteSpec)) := fun xs => do
   let ys ← eat "&[" xs
   sepList readProxyRoute (ys.length + 1) ys
 
@@ -282,33 +448,58 @@ def fmtProxyPath : ProxyPathSpec → String
   | .strip pre => "ProxyPath::strip(" ++ Native.quote pre ++ ")"
   | .rewrite tmpl => "ProxyPath::Rewrite(" ++ Native.quote tmpl ++ ")"
 
-def fmtValue : ValueSpec → String
+def fmtVariable : VariableSpec → String
+  | .clientIp => "Variable::ClientIp"
+  | .clientPort => "Variable::ClientPort"
+  | .peerIp => "Variable::PeerIp"
+  | .peerPort => "Variable::PeerPort"
+  | .requestMethod => "Variable::RequestMethod"
+  | .requestScheme => "Variable::RequestScheme"
+  | .requestHost => "Variable::RequestHost"
+  | .requestAuthority => "Variable::RequestAuthority"
+  | .requestPort => "Variable::RequestPort"
+  | .requestVersion => "Variable::RequestVersion"
+  | .requestPath => "Variable::RequestPath"
+  | .hostName => "Variable::HostName"
+  | .hostPublicOrigin => "Variable::HostPublicOrigin"
+  | .listenerName => "Variable::ListenerName"
+
+def fmtSegment : SegmentSpec → String
+  | .literal v => "Segment::Literal(" ++ Native.quote v ++ ")"
+  | .var v => "Segment::Variable(" ++ fmtVariable v ++ ")"
+
+def fmtSegments (segments : List SegmentSpec) : String :=
+  "&[" ++ joinSep ", " (segments.map fmtSegment) ++ "]"
+
+def fmtValue : SymbolicValueSpec → String
   | .literal v => "Value::Literal(" ++ Native.quote v ++ ")"
   | .credential id => "Value::Credential(CredentialId(" ++ toString id ++ "))"
+  | .template segments => "Value::Template(" ++ fmtSegments segments ++ ")"
 
-def fmtHeaderValue : HeaderValueSpec → String
+def fmtHeaderValue : SymbolicHeaderValueSpec → String
   | .literal v => "HeaderValueSpec::Literal(" ++ Native.quote v ++ ")"
   | .credential id pre =>
     "HeaderValueSpec::Credential { id: CredentialId(" ++ toString id ++
     "), prefix: " ++ Native.quote pre ++ " }"
+  | .template segments => "HeaderValueSpec::Template(" ++ fmtSegments segments ++ ")"
 
 def fmtSelection : SelectionSpec → String
   | .all => "Selection::All"
   | .only p => "Selection::Only(" ++ Native.quote p ++ ")"
   | .except p => "Selection::Except(" ++ Native.quote p ++ ")"
 
-def fmtQueryAssign (a : QueryAssignSpec) : String :=
+def fmtQueryAssign (a : SymbolicQueryAssignSpec) : String :=
   "QueryAssignment { key: " ++ Native.quote a.key ++
   ", value: " ++ fmtValue a.value ++ " }"
 
-def fmtQueryPlan : QueryPlanSpec → String
+def fmtQueryPlan : SymbolicQueryPlanSpec → String
   | .preserve => "QueryPlan::Preserve"
   | .edit sel set packed =>
     "QueryPlan::Edit { selection: " ++ fmtSelection sel ++
     ", set: &[" ++ joinSep ", " (set.map fmtQueryAssign) ++
     "], assigned_packed: " ++ Native.quote packed ++ " }"
 
-def fmtHeaderAssign (a : HeaderAssignSpec) : String :=
+def fmtHeaderAssign (a : SymbolicHeaderAssignSpec) : String :=
   "HeaderAssignment { name: " ++ Native.quote a.name ++
   ", value: " ++ fmtHeaderValue a.value ++ " }"
 
@@ -316,23 +507,23 @@ def fmtOptString : Option String → String
   | none => "None"
   | some s => "Some(" ++ Native.quote s ++ ")"
 
-def fmtHeaderPlan (h : HeaderPlanSpec) : String :=
+def fmtHeaderPlan (h : SymbolicHeaderPlanSpec) : String :=
   "HeaderPlan { remove: &[" ++ joinSep ", " (h.remove.map Native.quote) ++
   "], set: &[" ++ joinSep ", " (h.set.map fmtHeaderAssign) ++
   "], origin: " ++ fmtOptString h.origin ++ " }"
 
-def fmtRewrite (r : RewriteSpec) : String :=
+def fmtRewrite (r : SymbolicRewriteSpec) : String :=
   "Rewrite { path: " ++ fmtProxyPath r.path ++
   ", query: " ++ fmtQueryPlan r.query ++
   ", headers: " ++ fmtHeaderPlan r.headers ++ " }"
 
-def fmtProxyRoute : Option ProxyRouteSpec → String
+def fmtProxyRoute : Option SymbolicProxyRouteSpec → String
   | none => "None"
   | some p =>
     "Some(ProxyRoutePlan { pool: PoolId(" ++ toString p.pool ++
     "), rewrite: " ++ fmtRewrite p.rewrite ++ " })"
 
-def fmtHostRewrites (row : List (Option ProxyRouteSpec)) : String :=
+def fmtHostRewrites (row : List (Option SymbolicProxyRouteSpec)) : String :=
   "&[" ++ joinSep ", " (row.map fmtProxyRoute) ++ "]"
 
 def renderRewritesBlock (r : RewriteTable) : String :=
@@ -547,7 +738,68 @@ private theorem proxyPath_ok (p : ProxyPathSpec) (rest : List Char) :
     rw [Contract.Literal.literal tmpl (')' :: rest)]
     rfl
 
-private theorem value_ok (v : ValueSpec) (rest : List Char) :
+private theorem variable_ok (v : VariableSpec) (rest : List Char) :
+    readVariable ((fmtVariable v).toList ++ rest) = some (v, rest) := by
+  cases v <;> rfl
+
+private theorem segment_pos (s : SegmentSpec) : 0 < (fmtSegment s).length := by
+  cases s with
+  | literal v =>
+    have h : 0 < ("Segment::Literal(").length := by decide
+    simp only [fmtSegment, String.length_append]
+    omega
+  | var v =>
+    have h : 0 < ("Segment::Variable(").length := by decide
+    simp only [fmtSegment, fmtVariable, String.length_append]
+    omega
+
+private theorem segment_ne (s : SegmentSpec) :
+    ∃ c cs, (fmtSegment s).toList = c :: cs ∧ c ≠ ']' := by
+  cases s with
+  | literal v =>
+    exact ⟨'S', "egment::Literal(".toList ++ ((Native.quote v).toList ++ ")".toList),
+      by simp [fmtSegment, String.toList_append], by decide⟩
+  | var v =>
+    exact ⟨'S', "egment::Variable(".toList ++ ((fmtVariable v).toList ++ ")".toList),
+      by simp [fmtSegment, String.toList_append], by decide⟩
+
+private theorem segment_ok (s : SegmentSpec) (rest : List Char) :
+    readSegment ((fmtSegment s).toList ++ rest) = some (s, rest) := by
+  cases s with
+  | literal v =>
+    rw [fmtSegment, readSegment]
+    simp only [String.toList_append, List.append_assoc, eat_ok]
+    have hclose : ")".toList = [')'] := rfl
+    rw [hclose, List.cons_append, List.nil_append]
+    simp only [Option.bind_eq_bind]
+    rw [Contract.Literal.literal v (')' :: rest)]
+    rfl
+  | var v =>
+    rw [fmtSegment, readSegment]
+    simp only [String.toList_append, List.append_assoc]
+    have hno : eat "Segment::Literal("
+        ("Segment::Variable(".toList ++ ((fmtVariable v).toList ++ (")".toList ++ rest))) = none := by
+      unfold eat; simp
+    rw [hno, eat_ok]
+    simp only [Option.bind_eq_bind, Option.bind_some]
+    rw [variable_ok v (")".toList ++ rest)]
+    simp only [Option.bind_some, eat_ok]
+    rfl
+
+private theorem segments_ok (segments : List SegmentSpec) (rest : List Char) :
+    readSegments ((fmtSegments segments).toList ++ rest) = some (segments, rest) := by
+  rw [fmtSegments, readSegments]
+  simp only [String.toList_append, List.append_assoc, eat_ok, Option.bind_eq_bind, Option.bind_some]
+  have hbr : "]".toList = [']'] := rfl
+  rw [hbr, List.cons_append, List.nil_append]
+  have hlen : segments.length <
+      ((joinSep ", " (segments.map fmtSegment)).toList ++ ']' :: rest).length + 1 := by
+    have hge := joinSep_len_ge fmtSegment segment_pos segments
+    simp only [List.length_append, String.length_toList]
+    omega
+  exact sepList_ok readSegment fmtSegment segment_ok segment_ne segments rest _ hlen
+
+private theorem value_ok (v : SymbolicValueSpec) (rest : List Char) :
     readValue ((fmtValue v).toList ++ rest) = some (v, rest) := by
   cases v with
   | literal s =>
@@ -567,11 +819,25 @@ private theorem value_ok (v : ValueSpec) (rest : List Char) :
     rw [hno, eat_ok]
     have hclose : "))".toList = [')', ')'] := rfl
     rw [hclose, List.cons_append, List.cons_append, List.nil_append]
-    simp only [Option.bind_eq_bind, Option.bind_some]
+    simp only [Option.bind_eq_bind]
     rw [Contract.Literal.decimal id ')' (')' :: rest) (by decide)]
     rfl
+  | template segments =>
+    rw [fmtValue, readValue]
+    simp only [String.toList_append, List.append_assoc]
+    have hno1 : eat "Value::Literal("
+        ("Value::Template(".toList ++ ((fmtSegments segments).toList ++ (")".toList ++ rest))) = none := by
+      unfold eat; simp
+    have hno2 : eat "Value::Credential(CredentialId("
+        ("Value::Template(".toList ++ ((fmtSegments segments).toList ++ (")".toList ++ rest))) = none := by
+      unfold eat; simp
+    rw [hno1, hno2, eat_ok]
+    simp only [Option.bind_eq_bind, Option.bind_some]
+    rw [segments_ok segments (")".toList ++ rest)]
+    simp only [Option.bind_some, eat_ok]
+    rfl
 
-private theorem headerValue_ok (v : HeaderValueSpec) (rest : List Char) :
+private theorem headerValue_ok (v : SymbolicHeaderValueSpec) (rest : List Char) :
     readHeaderValue ((fmtHeaderValue v).toList ++ rest) = some (v, rest) := by
   cases v with
   | literal s =>
@@ -591,12 +857,26 @@ private theorem headerValue_ok (v : HeaderValueSpec) (rest : List Char) :
       unfold eat; simp
     rw [hno, eat_ok]
     have hmid : "), prefix: ".toList = ')' :: ", prefix: ".toList := rfl
-    simp only [Option.bind_eq_bind, Option.bind_some]
+    simp only [Option.bind_eq_bind]
     rw [hmid, List.cons_append]
     rw [Contract.Literal.decimal id ')' (", prefix: ".toList ++ ((Native.quote pre).toList ++ (" }".toList ++ rest))) (by decide)]
     simp only [Option.bind_some]
     rw [← List.cons_append, ← hmid, eat_ok, Option.bind_some]
     rw [Contract.Literal.literal pre (" }".toList ++ rest), Option.bind_some, eat_ok]
+    rfl
+  | template segments =>
+    rw [fmtHeaderValue, readHeaderValue]
+    simp only [String.toList_append, List.append_assoc]
+    have hno1 : eat "HeaderValueSpec::Literal("
+        ("HeaderValueSpec::Template(".toList ++ ((fmtSegments segments).toList ++ (")".toList ++ rest))) = none := by
+      unfold eat; simp
+    have hno2 : eat "HeaderValueSpec::Credential { id: CredentialId("
+        ("HeaderValueSpec::Template(".toList ++ ((fmtSegments segments).toList ++ (")".toList ++ rest))) = none := by
+      unfold eat; simp
+    rw [hno1, hno2, eat_ok]
+    simp only [Option.bind_eq_bind, Option.bind_some]
+    rw [segments_ok segments (")".toList ++ rest)]
+    simp only [Option.bind_some, eat_ok]
     rfl
 
 private theorem selection_ok (sel : SelectionSpec) (rest : List Char) :
@@ -631,7 +911,7 @@ private theorem selection_ok (sel : SelectionSpec) (rest : List Char) :
     rw [Contract.Literal.literal p (')' :: rest)]
     rfl
 
-private theorem queryAssign_ok (a : QueryAssignSpec) (rest : List Char) :
+private theorem queryAssign_ok (a : SymbolicQueryAssignSpec) (rest : List Char) :
     readQueryAssign ((fmtQueryAssign a).toList ++ rest) = some (a, rest) := by
   rcases a with ⟨k, v⟩
   rw [fmtQueryAssign, readQueryAssign]
@@ -642,18 +922,18 @@ private theorem queryAssign_ok (a : QueryAssignSpec) (rest : List Char) :
   simp only [Option.bind_some, eat_ok]
   rfl
 
-private theorem queryAssign_ne (a : QueryAssignSpec) :
+private theorem queryAssign_ne (a : SymbolicQueryAssignSpec) :
     ∃ c cs, (fmtQueryAssign a).toList = c :: cs ∧ c ≠ ']' :=
   ⟨'Q', "ueryAssignment { key: ".toList ++ (Native.quote a.key).toList ++
     ", value: ".toList ++ (fmtValue a.value).toList ++ " }".toList,
     by simp only [fmtQueryAssign, String.toList_append, List.append_assoc]; rfl, by decide⟩
 
-private theorem queryAssign_pos (a : QueryAssignSpec) : 0 < (fmtQueryAssign a).length := by
+private theorem queryAssign_pos (a : SymbolicQueryAssignSpec) : 0 < (fmtQueryAssign a).length := by
   simp only [fmtQueryAssign, String.length_append]
   have : ("QueryAssignment { key: ").length = 23 := rfl
   omega
 
-private theorem queryPlan_ok (q : QueryPlanSpec) (rest : List Char) :
+private theorem queryPlan_ok (q : SymbolicQueryPlanSpec) (rest : List Char) :
     readQueryPlan ((fmtQueryPlan q).toList ++ rest) = some (q, rest) := by
   cases q with
   | preserve => rw [fmtQueryPlan, readQueryPlan, eat_ok]
@@ -684,7 +964,7 @@ private theorem queryPlan_ok (q : QueryPlanSpec) (rest : List Char) :
     simp only [Option.bind_some, eat_ok]
     rfl
 
-private theorem headerAssign_ok (a : HeaderAssignSpec) (rest : List Char) :
+private theorem headerAssign_ok (a : SymbolicHeaderAssignSpec) (rest : List Char) :
     readHeaderAssign ((fmtHeaderAssign a).toList ++ rest) = some (a, rest) := by
   rcases a with ⟨n, v⟩
   rw [fmtHeaderAssign, readHeaderAssign]
@@ -695,13 +975,13 @@ private theorem headerAssign_ok (a : HeaderAssignSpec) (rest : List Char) :
   simp only [Option.bind_some, eat_ok]
   rfl
 
-private theorem headerAssign_ne (a : HeaderAssignSpec) :
+private theorem headerAssign_ne (a : SymbolicHeaderAssignSpec) :
     ∃ c cs, (fmtHeaderAssign a).toList = c :: cs ∧ c ≠ ']' :=
   ⟨'H', "eaderAssignment { name: ".toList ++ (Native.quote a.name).toList ++
     ", value: ".toList ++ (fmtHeaderValue a.value).toList ++ " }".toList,
     by simp only [fmtHeaderAssign, String.toList_append, List.append_assoc]; rfl, by decide⟩
 
-private theorem headerAssign_pos (a : HeaderAssignSpec) : 0 < (fmtHeaderAssign a).length := by
+private theorem headerAssign_pos (a : SymbolicHeaderAssignSpec) : 0 < (fmtHeaderAssign a).length := by
   simp only [fmtHeaderAssign, String.length_append]
   have : ("HeaderAssignment { name: ").length = 25 := rfl
   omega
@@ -722,7 +1002,7 @@ private theorem optString_ok (o : Option String) (rest : List Char) :
     rw [Contract.Literal.literal s (')' :: rest)]
     rfl
 
-private theorem headerPlan_ok (h : HeaderPlanSpec) (rest : List Char) :
+private theorem headerPlan_ok (h : SymbolicHeaderPlanSpec) (rest : List Char) :
     readHeaderPlan ((fmtHeaderPlan h).toList ++ rest) = some (h, rest) := by
   rcases h with ⟨rem, set, orig⟩
   rw [fmtHeaderPlan, readHeaderPlan]
@@ -752,7 +1032,7 @@ private theorem headerPlan_ok (h : HeaderPlanSpec) (rest : List Char) :
   simp only [Option.bind_some, eat_ok]
   rfl
 
-private theorem rewrite_ok (r : RewriteSpec) (rest : List Char) :
+private theorem rewrite_ok (r : SymbolicRewriteSpec) (rest : List Char) :
     readRewrite ((fmtRewrite r).toList ++ rest) = some (r, rest) := by
   rcases r with ⟨p, q, h⟩
   rw [fmtRewrite, readRewrite]
@@ -766,7 +1046,7 @@ private theorem rewrite_ok (r : RewriteSpec) (rest : List Char) :
   simp only [Option.bind_some, eat_ok]
   rfl
 
-private theorem proxyRoute_ok (o : Option ProxyRouteSpec) (rest : List Char) :
+private theorem proxyRoute_ok (o : Option SymbolicProxyRouteSpec) (rest : List Char) :
     readProxyRoute ((fmtProxyRoute o).toList ++ rest) = some (o, rest) := by
   cases o with
   | none => rw [fmtProxyRoute, readProxyRoute, eat_ok]
@@ -789,7 +1069,7 @@ private theorem proxyRoute_ok (o : Option ProxyRouteSpec) (rest : List Char) :
     simp only [Option.bind_some, eat_ok]
     rfl
 
-private theorem proxyRoute_ne (o : Option ProxyRouteSpec) :
+private theorem proxyRoute_ne (o : Option SymbolicProxyRouteSpec) :
     ∃ c cs, (fmtProxyRoute o).toList = c :: cs ∧ c ≠ ']' := by
   cases o with
   | none => exact ⟨'N', "one".toList, rfl, by decide⟩
@@ -798,7 +1078,7 @@ private theorem proxyRoute_ne (o : Option ProxyRouteSpec) :
       "), rewrite: ".toList ++ (fmtRewrite p.rewrite).toList ++ " })".toList,
       by simp only [fmtProxyRoute, String.toList_append, List.append_assoc]; rfl, by decide⟩
 
-private theorem proxyRoute_pos (o : Option ProxyRouteSpec) : 0 < (fmtProxyRoute o).length := by
+private theorem proxyRoute_pos (o : Option SymbolicProxyRouteSpec) : 0 < (fmtProxyRoute o).length := by
   cases o with
   | none => decide
   | some p =>
@@ -806,7 +1086,7 @@ private theorem proxyRoute_pos (o : Option ProxyRouteSpec) : 0 < (fmtProxyRoute 
     have : ("Some(ProxyRoutePlan { pool: PoolId(").length = 35 := rfl
     omega
 
-private theorem hostRewrites_ok (row : List (Option ProxyRouteSpec)) (rest : List Char) :
+private theorem hostRewrites_ok (row : List (Option SymbolicProxyRouteSpec)) (rest : List Char) :
     readHostRewrites ((fmtHostRewrites row).toList ++ rest) = some (row, rest) := by
   rw [fmtHostRewrites, readHostRewrites]
   simp only [String.toList_append, List.append_assoc, eat_ok, Option.bind_eq_bind, Option.bind_some]

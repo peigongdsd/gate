@@ -1,6 +1,7 @@
 pub(crate) mod prepared;
 mod request;
 pub(crate) mod transform;
+mod variables;
 use crate::{
     auth::{self, Auth},
     model::*,
@@ -91,6 +92,7 @@ pub struct Context {
     authority: String,
     port: u16,
     target: Option<TargetBase>,
+    dynamic: Option<prepared::DynamicValues>,
     user: Option<ForwardedIdentity>,
     auth_cookies: Vec<http::HeaderValue>,
     body: u64,
@@ -166,6 +168,7 @@ fn assemble_upstream_uri(base: &TargetBase, query_suffix: &[u8]) -> std::result:
 fn apply_prepared_headers(
     req: &mut RequestHeader,
     prepared: &prepared::PreparedRoute,
+    dynamic: Option<&prepared::DynamicValues>,
 ) -> Result<()> {
     for name in &prepared.remove {
         req.remove_header(name);
@@ -175,10 +178,45 @@ fn apply_prepared_headers(
             req.insert_header(header::ORIGIN, origin.clone())?;
         }
     }
-    for (name, val) in &prepared.set {
-        req.insert_header(name.clone(), val.clone())?;
+    for assign in &prepared.set {
+        match &assign.value {
+            prepared::PreparedHeaderValue::Static(val) => {
+                req.insert_header(assign.name.clone(), val.clone())?;
+            }
+            prepared::PreparedHeaderValue::Dynamic { slot } => {
+                let val = dynamic
+                    .and_then(|values| values.headers.get(*slot))
+                    .ok_or_else(|| pingora::Error::new(ErrorType::InternalError))?;
+                req.insert_header(assign.name.clone(), val.clone())?;
+            }
+        }
     }
     Ok(())
+}
+
+fn assemble_prepared_target(
+    base: &TargetBase,
+    prepared: Option<&prepared::PreparedRoute>,
+    dynamic: Option<&prepared::DynamicValues>,
+) -> std::result::Result<Uri, u16> {
+    let Some(prepared) = prepared else {
+        return assemble_upstream_uri(base, b"");
+    };
+    match &prepared.query {
+        prepared::PreparedQuery::Static(suffix) => assemble_upstream_uri(base, suffix),
+        prepared::PreparedQuery::Mixed(_) => {
+            let dynamic_query = dynamic.map(|values| values.query.as_slice());
+            let len = prepared.query_suffix_len(dynamic_query);
+            if len > transform::MAX_TARGET_BYTES {
+                return Err(if len == usize::MAX { 500 } else { 414 });
+            }
+            let mut suffix = Vec::with_capacity(len);
+            if !prepared.assemble_query_suffix(dynamic_query, &mut suffix) {
+                return Err(500);
+            }
+            assemble_upstream_uri(base, &suffix)
+        }
+    }
 }
 
 fn cookies(h: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
@@ -381,6 +419,9 @@ impl Gateway {
     }
     fn peer(&self, s: &Session) -> Option<std::net::IpAddr> {
         s.client_addr().and_then(|a| a.as_inet()).map(|a| a.ip())
+    }
+    pub(super) fn peer_socket(&self, s: &Session) -> Option<std::net::SocketAddr> {
+        s.client_addr().and_then(|a| a.as_inet()).copied()
     }
 }
 // Pingora re-evaluates HTTP/1 persistence when it parses each request.
@@ -649,11 +690,10 @@ impl ProxyHttp for Gateway {
             .zip(ctx.route)
             .and_then(|(h, r)| self.rules.rewrites.route(h, r));
         if let Some(prepared) = prepared {
-            apply_prepared_headers(req, prepared)?;
+            apply_prepared_headers(req, prepared, ctx.dynamic.as_ref())?;
         }
         let base = ctx.target.as_ref().ok_or_else(invalid)?;
-        let suffix = prepared.map_or(&[][..], |p| p.query_suffix.as_slice());
-        let uri = assemble_upstream_uri(base, suffix)
+        let uri = assemble_prepared_target(base, prepared, ctx.dynamic.as_ref())
             .map_err(|status| pingora::Error::new(ErrorType::HTTPStatus(status)))?;
         req.set_uri(uri);
         Ok(())
@@ -816,15 +856,22 @@ mod tests {
         let mut sensitive = http::HeaderValue::from_static("Bearer topsecret");
         sensitive.set_sensitive(true);
         let prepared = prepared::PreparedRoute {
-            query_suffix: b"key=secret".to_vec(),
+            query: prepared::PreparedQuery::Static(b"key=secret".to_vec()),
+            query_slots: Vec::new(),
             remove: vec![header::COOKIE, header::HeaderName::from_static("x-strip")],
             set: vec![
-                (header::AUTHORIZATION, sensitive),
-                (
-                    header::HeaderName::from_static("x-tenant"),
-                    http::HeaderValue::from_static("acme"),
-                ),
+                prepared::PreparedHeader {
+                    name: header::AUTHORIZATION,
+                    value: prepared::PreparedHeaderValue::Static(sensitive),
+                },
+                prepared::PreparedHeader {
+                    name: header::HeaderName::from_static("x-tenant"),
+                    value: prepared::PreparedHeaderValue::Static(http::HeaderValue::from_static(
+                        "acme",
+                    )),
+                },
             ],
+            header_slots: Vec::new(),
             origin: Some(http::HeaderValue::from_static("https://upstream.internal")),
         };
 
@@ -834,7 +881,7 @@ mod tests {
         req1.insert_header("x-strip", "bye").unwrap();
         req1.insert_header("x-tenant", "client-spoof").unwrap();
         req1.insert_header("authorization", "Basic spoof").unwrap();
-        apply_prepared_headers(&mut req1, &prepared).unwrap();
+        apply_prepared_headers(&mut req1, &prepared, None).unwrap();
         assert!(req1.headers.get(header::COOKIE).is_none());
         assert!(req1.headers.get("x-strip").is_none());
         assert!(req1.headers.get(header::ORIGIN).is_none());
@@ -848,13 +895,13 @@ mod tests {
         req2.insert_header("origin", "https://public.example")
             .unwrap();
         req2.insert_header("x-keep", "1").unwrap();
-        apply_prepared_headers(&mut req2, &prepared).unwrap();
+        apply_prepared_headers(&mut req2, &prepared, None).unwrap();
         let snapshot: Vec<_> = req2
             .headers
             .iter()
             .map(|(k, v)| (k.as_str().to_owned(), v.as_bytes().to_vec()))
             .collect();
-        apply_prepared_headers(&mut req2, &prepared).unwrap();
+        apply_prepared_headers(&mut req2, &prepared, None).unwrap();
         let after_retry: Vec<_> = req2
             .headers
             .iter()

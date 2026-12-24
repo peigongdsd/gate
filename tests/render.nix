@@ -590,6 +590,80 @@ let
         rewrite.origin = " https://upstream.internal";
       };
     }
+    # Typed request variable rejections.
+    {
+      services.gate.virtualHosts."render.test".locations."/v1" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v.variable = "unknown.name";
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v2" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = { variable = "client.ip"; credential = "x"; };
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v3" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = [ "a" [ "nested" ] ];
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v4" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = [ { credential = "x"; } ];
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v5" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = [ ];
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v6" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = { };
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v7" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.query.set.v = { variable = "client.ip"; prefix = "Bearer "; };
+      };
+    }
+    {
+      services.gate.upstreams.first.credentials.k.file = "/run/example/k";
+      services.gate.virtualHosts."render.test".locations."/v9" = {
+        proxyTo = "first";
+        rewrite.query = {
+          pass = [ ];
+          set.k = { credential = "k"; prefix = "Bearer "; };
+        };
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v10" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.headers.set.Authorization.variable = "client.ip";
+      };
+    }
+    {
+      services.gate.virtualHosts."render.test".locations."/v11" = {
+        proxyTo = "first";
+        access = "public";
+        rewrite.headers.set."X-Bad" = [ "bad\n" { variable = "client.ip"; } ];
+      };
+    }
   ]
   ++ map (name: { services.gate.transports.${name} = binding; }) [ "ip" "yggdrasil" "nebula" "tailscale" ]
   ++ map (name: lib.recursiveUpdate ygg { services.yggdrasil.settings.IfName = name; }) [ null "" "none" "auto" ];
@@ -701,6 +775,58 @@ let
               };
             };
           };
+          "/rw-vars" = {
+            proxyTo = "a";
+            rewrite = {
+              query = {
+                set = {
+                  folded = [ "a" "b" ];
+                  format = "json";
+                  joined = [
+                    { variable = "request.scheme"; }
+                    "://"
+                    { variable = "request.host"; }
+                  ];
+                  literal = "keep-$CLIENT_IP";
+                  mixed = [ "" { variable = "request.path"; } "" ];
+                  source.variable = "client.ip";
+                };
+              };
+              headers.set = {
+                "X-API-Key".credential = "api";
+                "X-Client-IP".variable = "client.ip";
+                "X-Folded" = [ "a" "b" ];
+                "X-Mixed" = [ "" { variable = "client.ip"; } "" ];
+                "X-Original-Host" = { variable = "request.host"; };
+                "X-Original-URL" = [
+                  { variable = "request.scheme"; }
+                  "://"
+                  { variable = "request.authority"; }
+                  { variable = "request.path"; }
+                ];
+              };
+            };
+          };
+          "/rw-all-vars" = {
+            proxyTo = "first";
+            access = "public";
+            rewrite.query.set = {
+              "client.ip".variable = "client.ip";
+              "client.port".variable = "client.port";
+              "host.name".variable = "host.name";
+              "host.publicOrigin".variable = "host.publicOrigin";
+              "listener.name".variable = "listener.name";
+              "peer.ip".variable = "peer.ip";
+              "peer.port".variable = "peer.port";
+              "request.authority".variable = "request.authority";
+              "request.host".variable = "request.host";
+              "request.method".variable = "request.method";
+              "request.path".variable = "request.path";
+              "request.port".variable = "request.port";
+              "request.scheme".variable = "request.scheme";
+              "request.version".variable = "request.version";
+            };
+          };
         };
         patterns = [
           {
@@ -742,6 +868,18 @@ let
   };
   rewriteCfg = rewriteMerged.config;
   rewriteSource = rewriteCfg.system.build.gateSource;
+  indexOf =
+    xs: x:
+    let
+      index = lib.lists.findFirstIndex (y: y == x) null xs;
+    in
+    if index == null then throw "render fixture missing ${x}" else index;
+  rewriteFixture = {
+    hostIndex = indexOf (builtins.attrNames rewriteCfg.services.gate.virtualHosts) "render.test";
+    routeIndex = indexOf (builtins.attrNames rewriteCfg.services.gate.virtualHosts."render.test".locations) "/rw-vars";
+    poolIndex = indexOf (builtins.attrNames rewriteCfg.services.gate.upstreams) "a";
+    credentialIndex = indexOf (builtins.attrNames rewriteCfg.services.gate.upstreams."a".credentials) "api";
+  };
   mkConflictEval = m1: m2: import (pkgs.path + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
     modules = [
@@ -776,6 +914,18 @@ let
   rewriteMixBMerged = mkConflictEval
     { services.gate.virtualHosts."render.test".locations."/merge-mix-b" = { proxyTo = "first"; requestHeaders."X-Test" = "a"; }; }
     { services.gate.virtualHosts."render.test".locations."/merge-mix-b".rewrite.headers.remove = [ "x-test" ]; };
+  rewriteListConflict = mkConflictEval
+    { services.gate.virtualHosts."render.test".locations."/merge-list" = { proxyTo = "first"; rewrite.query.set.v = [ { variable = "client.ip"; } "a" ]; }; }
+    { services.gate.virtualHosts."render.test".locations."/merge-list".rewrite.query.set.v = [ "b" { variable = "request.host"; } ]; };
+  rewriteCredentialMerged = mkConflictEval
+    {
+      services.gate.upstreams.first.credentials.k.file = "/run/example/merge-k";
+      services.gate.virtualHosts."render.test".locations."/merge-cred" = {
+        proxyTo = "first";
+        rewrite.headers.set.Authorization.credential = "k";
+      };
+    }
+    { services.gate.virtualHosts."render.test".locations."/merge-cred".rewrite.headers.set.Authorization.prefix = "Bearer "; };
   fixture = (evaluate { }).config;
   generated = fixture.system.build.gateSource;
   service = fixture.systemd.services.gate.serviceConfig;
@@ -909,6 +1059,86 @@ let
         assert_eq!(rw3a.headers.set.len(), 1);
         assert_eq!(rw3a.headers.set[0].name, "X-New");
         assert!(matches!(rw3a.headers.set[0].value, model::HeaderValueSpec::Literal("ok")));
+
+        let vars = rw_routes.iter().find(|r| r.path == "/rw-vars").unwrap();
+        let Action::Proxy { rewrite: rwv, .. } = &vars.action else { panic!("vars proxy") };
+        let model::QueryPlan::Edit { selection: model::Selection::All, set: vq, assigned_packed: "folded&format&joined&literal&mixed&source" } = rwv.query else {
+            panic!("unexpected vars query: {:?}", rwv.query);
+        };
+        assert_eq!(vq.len(), 6);
+        assert!(matches!(vq[0].value, model::Value::Literal("ab")));
+        assert!(matches!(vq[1].value, model::Value::Literal("json")));
+        assert!(matches!(vq[2].value, model::Value::Template([
+            model::Segment::Variable(model::Variable::RequestScheme),
+            model::Segment::Literal("://"),
+            model::Segment::Variable(model::Variable::RequestHost),
+        ])));
+        assert!(matches!(vq[3].value, model::Value::Literal("keep-$CLIENT_IP")));
+        assert!(matches!(vq[4].value, model::Value::Template([
+            model::Segment::Variable(model::Variable::RequestPath),
+        ])));
+        assert!(matches!(vq[5].value, model::Value::Template([
+            model::Segment::Variable(model::Variable::ClientIp),
+        ])));
+        assert!(rwv.headers.remove.is_empty());
+        assert!(rwv.headers.origin.is_none());
+        assert_eq!(rwv.headers.set.len(), 6);
+        assert_eq!(rwv.headers.set[0].name, "X-API-Key");
+        let model::HeaderValueSpec::Credential { id: api_id, prefix: "" } = rwv.headers.set[0].value else {
+            panic!("credential header");
+        };
+        assert_eq!(rw_site.pools[0].credentials[api_id.0].name, "api");
+        assert_eq!(rwv.headers.set[1].name, "X-Client-IP");
+        assert!(matches!(rwv.headers.set[1].value, model::HeaderValueSpec::Template([
+            model::Segment::Variable(model::Variable::ClientIp),
+        ])));
+        assert_eq!(rwv.headers.set[2].name, "X-Folded");
+        assert!(matches!(rwv.headers.set[2].value, model::HeaderValueSpec::Literal("ab")));
+        assert_eq!(rwv.headers.set[3].name, "X-Mixed");
+        assert!(matches!(rwv.headers.set[3].value, model::HeaderValueSpec::Template([
+            model::Segment::Variable(model::Variable::ClientIp),
+        ])));
+        assert_eq!(rwv.headers.set[4].name, "X-Original-Host");
+        assert!(matches!(rwv.headers.set[4].value, model::HeaderValueSpec::Template([
+            model::Segment::Variable(model::Variable::RequestHost),
+        ])));
+        assert_eq!(rwv.headers.set[5].name, "X-Original-URL");
+        assert!(matches!(rwv.headers.set[5].value, model::HeaderValueSpec::Template([
+            model::Segment::Variable(model::Variable::RequestScheme),
+            model::Segment::Literal("://"),
+            model::Segment::Variable(model::Variable::RequestAuthority),
+            model::Segment::Variable(model::Variable::RequestPath),
+        ])));
+
+        let all_vars = rw_routes.iter().find(|r| r.path == "/rw-all-vars").unwrap();
+        let Action::Proxy { rewrite: rw_all, .. } = &all_vars.action else { panic!("all vars proxy") };
+        let model::QueryPlan::Edit {
+            selection: model::Selection::All,
+            set: all_set,
+            assigned_packed: "client.ip&client.port&host.name&host.publicOrigin&listener.name&peer.ip&peer.port&request.authority&request.host&request.method&request.path&request.port&request.scheme&request.version",
+        } = rw_all.query else {
+            panic!("unexpected all vars query: {:?}", rw_all.query);
+        };
+        assert_eq!(all_set.len(), 14);
+        for (key, variable) in [
+            ("client.ip", model::Variable::ClientIp),
+            ("client.port", model::Variable::ClientPort),
+            ("host.name", model::Variable::HostName),
+            ("host.publicOrigin", model::Variable::HostPublicOrigin),
+            ("listener.name", model::Variable::ListenerName),
+            ("peer.ip", model::Variable::PeerIp),
+            ("peer.port", model::Variable::PeerPort),
+            ("request.authority", model::Variable::RequestAuthority),
+            ("request.host", model::Variable::RequestHost),
+            ("request.method", model::Variable::RequestMethod),
+            ("request.path", model::Variable::RequestPath),
+            ("request.port", model::Variable::RequestPort),
+            ("request.scheme", model::Variable::RequestScheme),
+            ("request.version", model::Variable::RequestVersion),
+        ] {
+            let assign = all_set.iter().find(|a| a.key == key).unwrap();
+            assert!(matches!(assign.value, model::Value::Template([model::Segment::Variable(v)]) if *v == variable), "{key}");
+        }
 
         let pat_rw = rw_routes.iter().find(|r| r.path == r"^/v1/([a-z]+)$").unwrap();
         assert!(matches!(pat_rw.action, Action::Proxy { rewrite: model::Rewrite { path: model::ProxyPath::Rewrite("/v2/$1"), .. }, .. }));
@@ -1135,6 +1365,13 @@ assert (
 assert !(builtins.tryEval rewriteConflictMerged.config.system.build.gateSource.drvPath).success;
 assert !(builtins.tryEval rewriteMixAMerged.config.system.build.gateSource.drvPath).success;
 assert !(builtins.tryEval rewriteMixBMerged.config.system.build.gateSource.drvPath).success;
+assert !(builtins.tryEval rewriteListConflict.config.system.build.gateSource.drvPath).success;
+assert (
+  let
+    h = rewriteCredentialMerged.config.services.gate.virtualHosts."render.test".locations."/merge-cred".rewrite.headers.set.Authorization;
+  in h.credential == "k" && h.prefix == "Bearer "
+);
+assert (builtins.tryEval rewriteCredentialMerged.config.system.build.gateSource.drvPath).success;
 assert lib.assertMsg (
   undocumented == [ ]
 ) "Missing Gate option descriptions for ${lib.concatStringsSep ", " undocumented}";
@@ -1145,28 +1382,35 @@ assert builtins.all (
 ) invalid;
 assert !(builtins.tryEval (rust.string "line\nbreak")).success;
 assert builtins.getContext (rust.string (toString asset)) == builtins.getContext (toString asset);
-pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
-  grep -F 'refresh_before: None' ${(evaluate {
-    services.gate.oidc.providers.external.session.refresh.enable = false;
-  }).config.system.build.gateSource}
-  grep -F 'access_log: true' ${fixture.system.build.gateSource}
-  grep -F 'access_log: false' ${(evaluate { services.gate.accessLog = false; }).config.system.build.gateSource}
-  grep -F '"ts-alt"' ${tailConfig.system.build.gateSource}
-  grep -F 'required_for_readiness: false' ${namedConfig.system.build.gateSource}
-  grep -F 'required_for_readiness: true' ${(evaluate (lib.recursiveUpdate office {
-    services.gate.transports.office.requiredForReadiness = true;
-  })).config.system.build.gateSource}
-  grep -F '"nebula.lab"' ${(evaluate nebula).config.system.build.gateSource}
-  grep -F '"0.0.0.0:8443"' ${(evaluate nebula).config.system.build.gateSource}
-  grep -F '"nebula.office"' ${networksConfig.system.build.gateSource}
-  grep -F '"[::]:8443"' ${(evaluate (lib.recursiveUpdate nebula {
-    services.gate.transports.research.addresses = [ "::" ];
-  })).config.system.build.gateSource}
-  grep -F '"mesh0"' ${(evaluate override).config.system.build.gateSource}
-  grep -F '"ygg0"' ${(evaluate ygg).config.system.build.gateSource}
-  grep -F '"[::]:8443"' ${(evaluate ygg).config.system.build.gateSource}
-  grep -F '/var/lib/gate-tailscale/${node}/fullchain.pem' ${tailConfig.system.build.gateSource}
-  rustc --edition=2021 --crate-name render_test ${test} -o render-test
-  ./render-test
-  touch "$out"
-''
+let
+  result = pkgs.runCommandCC "gate-render" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    grep -F 'refresh_before: None' ${(evaluate {
+      services.gate.oidc.providers.external.session.refresh.enable = false;
+    }).config.system.build.gateSource}
+    grep -F 'access_log: true' ${fixture.system.build.gateSource}
+    grep -F 'access_log: false' ${(evaluate { services.gate.accessLog = false; }).config.system.build.gateSource}
+    grep -F '"ts-alt"' ${tailConfig.system.build.gateSource}
+    grep -F 'required_for_readiness: false' ${namedConfig.system.build.gateSource}
+    grep -F 'required_for_readiness: true' ${(evaluate (lib.recursiveUpdate office {
+      services.gate.transports.office.requiredForReadiness = true;
+    })).config.system.build.gateSource}
+    grep -F '"nebula.lab"' ${(evaluate nebula).config.system.build.gateSource}
+    grep -F '"0.0.0.0:8443"' ${(evaluate nebula).config.system.build.gateSource}
+    grep -F '"nebula.office"' ${networksConfig.system.build.gateSource}
+    grep -F '"[::]:8443"' ${(evaluate (lib.recursiveUpdate nebula {
+      services.gate.transports.research.addresses = [ "::" ];
+    })).config.system.build.gateSource}
+    grep -F '"mesh0"' ${(evaluate override).config.system.build.gateSource}
+    grep -F '"ygg0"' ${(evaluate ygg).config.system.build.gateSource}
+    grep -F '"[::]:8443"' ${(evaluate ygg).config.system.build.gateSource}
+    grep -F '/var/lib/gate-tailscale/${node}/fullchain.pem' ${tailConfig.system.build.gateSource}
+    rustc --edition=2021 --crate-name render_test ${test} -o render-test
+    ./render-test
+    touch "$out"
+  '';
+in
+result // {
+  passthru = {
+    inherit rewriteSource rewriteFixture;
+  };
+}

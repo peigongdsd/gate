@@ -9,6 +9,117 @@ let
   relativePath = s: s != "" && !lib.hasPrefix "/" s
     && builtins.all (x: !builtins.elem x [ "" "." ".." ]) (lib.splitString "/" s)
     && !(lib.hasInfix "\\" s);
+  requestVariables = builtins.attrNames (import ./variables.nix);
+  rewriteRecord = sub {
+    variable = opt (types.nullOr types.nonEmptyStr) null "Variable name from the typed request vocabulary.";
+    credential = opt (types.nullOr types.nonEmptyStr) null "Name of a credential declared on the route's upstream pool.";
+    prefix = text "Optional constant prefix for a header credential value.";
+  };
+  rewriteSegment = types.either types.str rewriteRecord;
+  rewriteValueType = types.either types.str (
+    types.either rewriteRecord (types.uniq (types.listOf rewriteSegment))
+  );
+  normalizeSegment =
+    raw:
+    if builtins.isString raw then
+      { kind = "literal"; value = raw; }
+    else if builtins.isAttrs raw then
+      if (raw.variable or null) != null && (raw.credential or null) != null then
+        { kind = "invalid"; reason = "ambiguous"; }
+      else if (raw.credential or null) != null then
+        { kind = "invalid"; reason = "credentialInList"; }
+      else if (raw.variable or null) != null then
+        if (raw.prefix or "") != "" then
+          { kind = "invalid"; reason = "prefixOnVariable"; }
+        else
+          { kind = "variable"; name = raw.variable; }
+      else
+        { kind = "invalid"; reason = "emptyRecord"; }
+    else if builtins.isList raw then
+      { kind = "invalid"; reason = "nestedList"; }
+    else
+      { kind = "invalid"; reason = "invalidValue"; };
+  foldSegments =
+    segments:
+    builtins.foldl' (
+      acc: seg:
+      if seg.kind != "literal" then
+        acc ++ [ seg ]
+      else if acc == [ ] then
+        (if seg.value == "" then [ ] else [ seg ])
+      else
+        let
+          last = builtins.elemAt acc (builtins.length acc - 1);
+        in
+        if last.kind == "literal" then
+          let
+            combined = last.value + seg.value;
+          in
+          lib.init acc ++ (if combined == "" then [ ] else [ { kind = "literal"; value = combined; } ])
+        else if seg.value == "" then
+          acc
+        else
+          acc ++ [ seg ]
+    ) [ ] segments;
+  normalizeValue =
+    raw:
+    if builtins.isString raw then
+      { kind = "literal"; value = raw; }
+    else if builtins.isList raw then
+      if raw == [ ] then
+        { kind = "invalid"; reason = "emptyList"; }
+      else
+        let
+          normalized = map normalizeSegment raw;
+          invalid = lib.findFirst (s: s.kind == "invalid") null normalized;
+        in
+        if invalid != null then
+          invalid
+        else
+          let
+            segments = foldSegments normalized;
+            hasVariable = builtins.any (s: s.kind == "variable") segments;
+          in
+          if !hasVariable then
+            { kind = "literal"; value = lib.concatMapStrings (s: s.value) segments; }
+          else
+            { kind = "template"; segments = segments; }
+    else if builtins.isAttrs raw then
+      let
+        variable = raw.variable or null;
+        credential = raw.credential or null;
+        prefix = raw.prefix or "";
+      in
+      if variable != null && credential != null then
+        { kind = "invalid"; reason = "ambiguous"; }
+      else if variable != null then
+        if prefix != "" then
+          { kind = "invalid"; reason = "prefixOnVariable"; }
+        else
+          { kind = "variable"; name = variable; }
+      else if credential != null then
+        { kind = "credential"; name = credential; prefix = prefix; }
+      else
+        { kind = "invalid"; reason = "emptyRecord"; }
+    else
+      { kind = "invalid"; reason = "invalidValue"; };
+  invalidReason = {
+    ambiguous = "records cannot combine variable and credential";
+    credentialInList = "credentials cannot appear inside lists";
+    nestedList = "nested lists are not allowed";
+    emptyList = "lists must contain at least one segment";
+    emptyRecord = "records need variable or credential";
+    prefixOnVariable = "prefix is only valid on header credentials";
+    invalidValue = "expected a string, record or list";
+  };
+  valueVariables =
+    v:
+    if v.kind == "variable" then
+      [ v.name ]
+    else if v.kind == "template" then
+      map (s: s.name) (builtins.filter (s: s.kind == "variable") v.segments)
+    else
+      [ ];
   # Literal locations and ordered regex patterns share the same actions and policy overrides.
   common = {
     access = optionalText "Access policy for this route. Null inherits the host policy. Use `public` to allow anonymous requests.";
@@ -89,16 +200,11 @@ let
       query = opt (sub {
         pass = opt (types.nullOr (types.listOf types.str)) null "Incoming query parameter names to keep (case-sensitive after one percent-decode). Null keeps all parameters except those in remove or set. An empty list discards the incoming query without parsing.";
         remove = list "Incoming query parameter names to drop. Cannot be combined with pass.";
-        set = opt (types.attrsOf (types.either types.str (sub {
-          credential = req types.nonEmptyStr "Name of a credential declared on the route's upstream pool.";
-        }))) { } "Query parameters to assign in sorted key order with RFC 3986 percent-encoding. Values may be strings or `{ credential = \"name\"; }` on protected routes with explicit `pass`.";
+        set = opt (types.attrsOf rewriteValueType) { } "Query parameters to assign in sorted key order with RFC 3986 percent-encoding. Values may be strings, `{ variable = \"name\"; }`, `{ credential = \"name\"; }` on protected routes with explicit `pass`, or a nonempty flat list of literal and variable segments.";
       }) { } "Query transformation rules. Leaving pass null, remove empty, and set empty preserves the original query byte-for-byte.";
       headers = opt (sub {
         remove = list "Header names to remove before forwarding (case-insensitive). Reserved headers cannot be removed.";
-        set = opt (types.attrsOf (types.either types.str (sub {
-          credential = req types.nonEmptyStr "Name of a credential declared on the route's upstream pool.";
-          prefix = text "Optional constant prefix prepended to the credential value, such as `\"Bearer \"`. Leading whitespace is rejected; trailing space is allowed.";
-        }))) { } "Headers to set on the upstream request. Values may be non-empty strings or `{ credential = \"name\"; prefix = \"...\"; }`. `Authorization` requires a credential; `Cookie` is remove-only.";
+        set = opt (types.attrsOf rewriteValueType) { } "Headers to set on the upstream request. Values may be non-empty strings, `{ variable = \"name\"; }`, `{ credential = \"name\"; prefix = \"...\"; }`, or a nonempty flat list of literal and variable segments. `Authorization` requires a credential; `Cookie` is remove-only.";
       }) { } "Upstream request header removals and assignments.";
       origin = optionalText "Replace an existing `Origin` header when forwarding to the backend. Never fabricates `Origin` when absent.";
     }) { } "Compiled upstream request transformation (path, query, and headers) for `proxyTo` routes.";
@@ -182,6 +288,7 @@ let
     p:
     p == ""
     || (builtins.match "[ -~]+" p != null && builtins.match " .*" p == null);
+  validHeaderFragment = v: builtins.match "[[:print:][:blank:]]*" v != null;
   validQueryName =
     k:
     k != ""
@@ -227,10 +334,12 @@ let
     if !rewriteIsDefault r then {
       stripPrefix = rw.stripPrefix;
       path = rw.path;
-      query = rw.query;
+      query = rw.query // {
+        set = lib.mapAttrs (_: normalizeValue) rw.query.set;
+      };
       headers = {
         remove = rw.headers.remove;
-        set = rw.headers.set;
+        set = lib.mapAttrs (_: normalizeValue) rw.headers.set;
       };
       origin = rw.origin;
     } else {
@@ -239,7 +348,7 @@ let
       query = { pass = null; remove = [ ]; set = { }; };
       headers = {
         remove = lib.filter (k: !(builtins.elem (lib.toLower k) legacySetLower)) (dedupLower legacyDropRaw);
-        set = legacySetAttrs;
+        set = lib.mapAttrs (_: normalizeValue) legacySetAttrs;
       };
       origin = if r.upstreamOrigin != null && r.upstreamOrigin != "" then r.upstreamOrigin else null;
     };
@@ -256,16 +365,12 @@ let
     if r.proxyTo == null then [ ]
     else
       let
-        qCreds = lib.concatLists (
-          lib.mapAttrsToList (_: v: lib.optional (builtins.isAttrs v) { pool = r.proxyTo; name = v.credential; })
-            r.rewrite.query.set
-        );
-        hCreds = lib.concatLists (
-          lib.mapAttrsToList (_: v: lib.optional (builtins.isAttrs v) { pool = r.proxyTo; name = v.credential; })
-            r.rewrite.headers.set
+        eff = effectiveRewrite r;
+        refs = lib.filter (v: v.kind == "credential") (
+          builtins.attrValues eff.query.set ++ builtins.attrValues eff.headers.set
         );
       in
-      qCreds ++ hCreds;
+      map (v: { pool = r.proxyTo; name = v.name; }) refs;
   check = host: path: pattern: r:
     let
       f = r.file;
@@ -281,6 +386,50 @@ let
       hSetLower = map lib.toLower hSetNames;
       legacyDropKeys = r.dropRequestHeaders ++ builtins.attrNames (lib.filterAttrs (_: v: v == "") r.requestHeaders);
       effAccess = access host r;
+      invalidNames = attrs:
+        lib.mapAttrsToList (k: v: "${k}: ${invalidReason.${v.reason} or "invalid value"}") (
+          lib.filterAttrs (_: v: v.kind == "invalid") attrs
+        );
+      qInvalid = invalidNames q.set;
+      hInvalid = invalidNames h.set;
+      qUnknown = lib.unique (lib.concatMap (k:
+        lib.filter (n: !(builtins.elem n requestVariables)) (valueVariables q.set.${k})
+      ) qSetNames);
+      hUnknown = lib.unique (lib.concatMap (k:
+        lib.filter (n: !(builtins.elem n requestVariables)) (valueVariables h.set.${k})
+      ) hSetNames);
+      qBadLiterals = lib.filter (k:
+        let v = q.set.${k}; in
+        if v.kind == "literal" then !(validQueryLiteral v.value)
+        else if v.kind == "template" then
+          builtins.any (s: s.kind == "literal" && !(validQueryLiteral s.value)) v.segments
+        else false
+      ) qSetNames;
+      qPrefixed = lib.filter (k:
+        let v = q.set.${k}; in
+        v.kind == "credential" && (v.prefix or "") != ""
+      ) qSetNames;
+      qCreds = lib.filter (k: q.set.${k}.kind == "credential") qSetNames;
+      hBadLiterals = lib.filter (k:
+        let v = h.set.${k}; in
+        if v.kind == "literal" then !(validHeaderValue v.value)
+        else if v.kind == "template" then
+          builtins.any (s: s.kind == "literal" && !(validHeaderFragment s.value)) v.segments
+        else false
+      ) hSetNames;
+      hBadClass = lib.filter (k:
+        let
+          v = h.set.${k};
+          cls = classifyHeader k;
+        in
+        if v.kind == "invalid" then false
+        else if v.kind == "literal" || v.kind == "template" || v.kind == "variable" then
+          cls != "application"
+        else if v.kind == "credential" then
+          !(cls == "application" || cls == "authOnly")
+        else true
+      ) hSetNames;
+      hCreds = lib.filter (k: h.set.${k}.kind == "credential") hSetNames;
     in lib.optionals (f != null) [
       (rule (lib.hasPrefix "/" f.root && !(builtins.elem ".." (lib.splitString "/" f.root)))
         "${path}.file.root needs an absolute path without parent traversal")
@@ -347,21 +496,19 @@ let
         "${path}.rewrite.query.pass and rewrite.query.set must not overlap")
       (rule (builtins.all (k: !(builtins.elem k qSetNames)) q.remove)
         "${path}.rewrite.query.remove and rewrite.query.set must not overlap")
-      (rule (builtins.all (k:
-        let v = q.set.${k}; in
-        if builtins.isString v then validQueryLiteral v
-        else hasCredential r.proxyTo v.credential
-      ) qSetNames)
-        "${path}.rewrite.query.set requires valid literal strings or declared upstream credentials")
-      (rule (builtins.all (k:
-        let v = q.set.${k}; in
-        !(builtins.isAttrs v) || effAccess != "public"
-      ) qSetNames)
+      (rule (qInvalid == [ ])
+        "${path}.rewrite.query.set has invalid values (${lib.concatStringsSep ", " qInvalid})")
+      (rule (qUnknown == [ ])
+        "${path}.rewrite.query.set references unknown variables (${lib.concatStringsSep ", " qUnknown})")
+      (rule (qBadLiterals == [ ])
+        "${path}.rewrite.query.set literal values must not contain control characters")
+      (rule (qPrefixed == [ ])
+        "${path}.rewrite.query.set values cannot specify prefix")
+      (rule (builtins.all (k: hasCredential r.proxyTo q.set.${k}.name) qCreds)
+        "${path}.rewrite.query.set requires declared upstream credentials")
+      (rule (builtins.all (_: effAccess != "public") qCreds)
         "${path}.rewrite.query.set credential requires a non-public access policy")
-      (rule (builtins.all (k:
-        let v = q.set.${k}; in
-        !(builtins.isAttrs v) || q.pass != null
-      ) qSetNames)
+      (rule (builtins.all (_: q.pass != null) qCreds)
         "${path}.rewrite.query.set credential requires explicit rewrite.query.pass")
       # Unified effective header checks (shared by both legacy options and rewrite.headers)
       (rule (builtins.all (k: classifyHeader k != "reserved") h.remove)
@@ -372,21 +519,22 @@ let
         "${path}.rewrite.headers.set has case-insensitive duplicate header names")
       (rule (builtins.all (k: !(builtins.elem k hSetLower)) hRemoveLower)
         "${path}.rewrite.headers.remove and rewrite.headers.set must not overlap")
-      (rule (builtins.all (k:
-        let
-          v = h.set.${k};
-          cls = classifyHeader k;
-        in
-        if builtins.isString v then
-          cls == "application" && validHeaderValue v
-        else
-          (cls == "application" || cls == "authOnly")
-          && (cls != "authOnly" || !r.passAuthorization)
-          && hasCredential r.proxyTo v.credential
-          && effAccess != "public"
-          && validHeaderPrefix v.prefix
-      ) hSetNames)
-        "${path}.rewrite.headers.set has invalid header ownership, empty/invalid value, literal Authorization, passAuthorization conflict, public credential, invalid prefix, or unknown credential")
+      (rule (hInvalid == [ ])
+        "${path}.rewrite.headers.set has invalid values (${lib.concatStringsSep ", " hInvalid})")
+      (rule (hUnknown == [ ])
+        "${path}.rewrite.headers.set references unknown variables (${lib.concatStringsSep ", " hUnknown})")
+      (rule (hBadLiterals == [ ])
+        "${path}.rewrite.headers.set requires valid non-empty header values without leading/trailing whitespace or control bytes")
+      (rule (hBadClass == [ ])
+        "${path}.rewrite.headers.set has invalid header ownership, literal Authorization, or credential-only header")
+      (rule (builtins.all (k: hasCredential r.proxyTo h.set.${k}.name) hCreds)
+        "${path}.rewrite.headers.set requires declared upstream credentials")
+      (rule (builtins.all (_: effAccess != "public") hCreds)
+        "${path}.rewrite.headers.set credential requires a non-public access policy")
+      (rule (builtins.all (k: classifyHeader k != "authOnly" || !r.passAuthorization) hCreds)
+        "${path}.rewrite.headers.set Authorization credential conflicts with passAuthorization")
+      (rule (builtins.all (k: validHeaderPrefix h.set.${k}.prefix) hCreds)
+        "${path}.rewrite.headers.set has an invalid credential prefix")
       (rule (eff.origin == null || validHeaderValue eff.origin)
         "${path}.rewrite.origin requires a valid non-empty header value without leading/trailing whitespace or control bytes")
       (rule (

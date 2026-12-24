@@ -76,7 +76,7 @@ in {
   services.gate = {
     enable = true;
     listeners.edge = {
-      addresses = [ "127.0.0.1" ];
+      addresses = [ "127.0.0.1" "::1" ];
       port = 9443;
       protocol = "https";
       http3 = true;
@@ -214,6 +214,67 @@ in {
           };
         };
       };
+      locations."/vars-alpha" = {
+        proxyTo = "alpha";
+        unauthenticated = "status401";
+        rewrite = {
+          path = "/inspect/vars-alpha";
+          query = {
+            pass = [ "q" ];
+            set = {
+              api_key.credential = "tok";
+              literal = "keep-$CLIENT_IP";
+              source.variable = "client.ip";
+            };
+          };
+          headers.set = {
+            Authorization = { credential = "tok"; prefix = "Bearer "; };
+            "X-Original-URL" = [
+              { variable = "request.scheme"; }
+              "://"
+              { variable = "request.authority"; }
+              { variable = "request.path"; }
+            ];
+            "X-Client-IP".variable = "client.ip";
+            "X-Client-Port".variable = "client.port";
+            "X-Peer-IP".variable = "peer.ip";
+            "X-Peer-Port".variable = "peer.port";
+            "X-Request-Method".variable = "request.method";
+            "X-Request-Version".variable = "request.version";
+            "X-Host-Name".variable = "host.name";
+            "X-Public-Origin".variable = "host.publicOrigin";
+            "X-Listener".variable = "listener.name";
+            "X-Request-Port".variable = "request.port";
+            "X-Request-Host".variable = "request.host";
+            "X-Literal-Header" = [ "pre-$CLIENT_IP-" { variable = "request.host"; } ];
+          };
+        };
+      };
+      locations."/vars-beta" = {
+        proxyTo = "beta";
+        unauthenticated = "status401";
+        rewrite = {
+          path = "/inspect/vars-beta";
+          query = {
+            pass = [ "q" ];
+            set = {
+              api_key.credential = "tok";
+              source.variable = "client.ip";
+            };
+          };
+          headers.set = {
+            Authorization = { credential = "tok"; prefix = "Token "; };
+            "X-Client-IP".variable = "client.ip";
+          };
+        };
+      };
+      locations."/tx-invalid" = {
+        proxyTo = "app";
+        rewrite = {
+          path = "/inspect/tx-invalid";
+          headers.set."X-Bad" = [ " " { variable = "client.ip"; } ];
+        };
+      };
     };
     upstreams = lib.genAttrs [ "trusted" "wrong-name" "wrong-ca" ] (name: {
       endpoints = [ { address = "127.0.0.1"; port = 9444; } ];
@@ -232,6 +293,7 @@ in {
         credentials.tok.file = "/run/fixture/cred-beta";
       };
       failover.endpoints = [ { address = "failover.test"; port = 8100; } ];
+      vars-failover.endpoints = [ { address = "failover.test"; port = 8100; } ];
     };
     virtualHosts."app.test" = {
       listeners = [ "edge" "tcp" ];
@@ -353,6 +415,41 @@ in {
         access = "public";
         proxyTo = "failover";
         rewrite.path = "/inspect/v2{path}";
+      };
+      locations."/vars-failover" = {
+        access = "public";
+        proxyTo = "vars-failover";
+        rewrite = {
+          path = "/inspect/vars{path}";
+          query.set.source.variable = "client.ip";
+          headers.set = {
+            "X-Original-URL" = [
+              { variable = "request.scheme"; }
+              "://"
+              { variable = "request.authority"; }
+              { variable = "request.path"; }
+            ];
+            "X-Literal-Header" = [ "pre-$CLIENT_IP-" { variable = "request.host"; } ];
+          };
+        };
+      };
+      locations."/inspect/tx-dyn-long" = {
+        access = "public";
+        proxyTo = "app";
+        rewrite.query.set.source.variable = "request.path";
+      };
+      locations."/tx-dyn-header" = {
+        access = "public";
+        proxyTo = "app";
+        rewrite = {
+          path = "/inspect/tx-dyn-header";
+          headers.set = {
+            "X-Dyn-1".variable = "request.path";
+            "X-Dyn-2".variable = "request.path";
+            "X-Dyn-3".variable = "request.path";
+            "X-Dyn-4".variable = "request.path";
+          };
+        };
       };
       locations."/api" = {
         unauthenticated = "status401";

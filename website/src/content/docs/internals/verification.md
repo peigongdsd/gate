@@ -145,6 +145,20 @@ verify every algorithmic kernel, IR, validator, and emitter in `gate-codegen`:
   retry equivalence (including non-idempotent path rewrites), pool-scoped
   credential isolation, `ROUTE_REWRITES` round-tripping, and non-interference
   with routing and authorization.
+- **Typed request variable boundary:** `ROUTE_REWRITES` rows may contain
+  symbolic literal/variable segments and credentials for typed request
+  variables. `Contract/TransformText.lean` reads that grammar symbolically and
+  `resolveSymbolicProxyRoute` supplies public snapshot values to obtain the
+  existing concrete `ProxyRouteSpec`, preserving pool, path action, query
+  selection and assignment order, packed keys, header ownership, and
+  credential IDs. The runtime adapter that observes original request metadata,
+  resolves only referenced slots once after authorization, percent-encodes
+  query values once, validates complete header values, enforces the 16 KiB
+  target and 32 KiB dynamic-header limits, rejects missing metadata, and binds
+  the result to that plan is trusted and tested. A universal refinement proof
+  from symbolic declarations through the resolver remains future work; once
+  the concrete plan is supplied, the transformer guarantees above apply
+  unchanged.
 
 ## Verification targets at a glance
 

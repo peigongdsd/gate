@@ -1,8 +1,9 @@
 # Opt-in proof development. The existing spec and policy CI targets do
 # not import this file or any of the modules below.
-{ pkgs, tagged ? false }:
+{ pkgs, module ? null, tagged ? false }:
 let
   base = import ./spec.nix { inherit pkgs; };
+  fixture = import ../tests/render.nix { inherit pkgs module; };
   name = if tagged then "tdfa" else "decision-contract";
   modules = if tagged then [
     "TDFA.Machine" "TDFA.Certificate" "TDFA.Dispatch"
@@ -64,7 +65,12 @@ pkgs.runCommand "gate-${name}-study" {
   fi
   leanchecker -v "''${modules[@]}"
   ${pkgs.lib.optionalString (!tagged) ''
-    lean -DwarningAsError=true --run Contract/SiteCheck.lean ${../src/site.rs} | grep -qx 'accepted hosts=0 policies=0 providers=0 rewrites=0'
+    lean -DwarningAsError=true --run Contract/SiteCheck.lean ${fixture.passthru.rewriteSource} | grep -qx 'accepted hosts=1 policies=2 providers=1 rewrites=1'
+    lean -DwarningAsError=true --run Contract/TransformFixtureCheck.lean ${fixture.passthru.rewriteSource} \
+      ${toString fixture.passthru.rewriteFixture.hostIndex} \
+      ${toString fixture.passthru.rewriteFixture.routeIndex} \
+      ${toString fixture.passthru.rewriteFixture.poolIndex} \
+      ${toString fixture.passthru.rewriteFixture.credentialIndex} | grep -q '^accepted mixed-template row '
   ''}
   mkdir -p "$out/Spec" "$out/TDFA"
   cp audit "$out/"
